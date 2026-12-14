@@ -1,0 +1,14 @@
+{
+  "_說明": "密度門檻。以下為暫定值，請用 check_deck.py --calibrate 對 5～10 份你滿意的簡報算出分布後改寫。只套用在正文頁，附錄頁不檢查密度。",
+  "_calibrated": false,
+  "title_max_chars": 40,
+  "title_min_chars": 12,
+  "body_min_chars": 60,
+  "body_max_chars": 260,
+  "body_min_elements": 2,
+  "body_max_elements": 8,
+  "body_min_text_area_ratio": 0.20,
+  "min_font_pt": 12,
+  "support_points_min": 2,
+  "support_points_max": 5
+}

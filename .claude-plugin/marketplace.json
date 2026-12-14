@@ -1,0 +1,14 @@
+{
+  "name": "jeffj-deck-kit",
+  "description": "簡報製作工作流程：brief → 故事線 → ghost deck →【核准關卡】→ 樣板頁 → 量產 → 檢查 → 交付",
+  "owner": {
+    "name": "Jeff"
+  },
+  "plugins": [
+    {
+      "name": "deck-kit",
+      "source": "./plugins/deck-kit",
+      "description": "以 /deck 啟動的簡報製作流程，ghost deck 未經使用者核准前，hook 會擋下 pptx 產生"
+    }
+  ]
+}
