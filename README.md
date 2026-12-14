@@ -16,6 +16,8 @@ brief → 故事線 → ghost deck →【你輸入 /approve-ghost】→ 樣板�
 
 VS Code 擴充套件不支援 `/plugin`（沒有 s），輸入後會出現「/plugin isn't available in this environment.」。
 
+**Claude Code 桌面應用程式**：在本機工作階段按輸入框旁的 **+**，選 **Add plugins**（若顯示 **Plugins**，選 **Plugins > Browse plugins**）。也可以按側邊欄的 **Customize** 或 **Plugins**。桌面應用程式和終端機、VS Code 讀同一份設定，所以在任一處裝在使用者範圍，三處都能用。雲端工作階段、WSL 工作階段不會載入本機安裝的 plugin；SSH 工作階段可能不帶 hook，關卡不可靠。
+
 **終端機**（任何環境都可用）：
 
 ```
@@ -69,7 +71,7 @@ CLI 的互動對話裡，也可以輸入 `/plugin marketplace add jeffj0712/deck
 - 攔截靠比對指令和腳本內容的關鍵字，換一種沒有列入的 pptx 產生方式就攔不到。新增方式請加到 `scripts/gate.py` 的 `CMD_WRITE_MARKERS` 和 `SCRIPT_MARKERS`。
 - 防的是 AI「習慣性跳過確認」，不是蓄意破解。AI 若刻意用混淆過的指令自行計算雜湊並寫檔，仍有可能繞過。
 - 關卡腳本出錯（例如沒有 Python 3）時會放行，避免卡住整個 Claude Code。`/deck` 開始時會先自我檢查。
-- Hook 透過 `sh` 執行。Windows 請安裝 Git for Windows（內含 Git Bash）。
+- Hook 透過 `sh` 執行。Windows 請安裝 Git for Windows（內含 Git Bash），否則關卡不會運作（hook 設了 `onFailure: continue`，失敗時放行，不會卡住其他操作）。
 - 請在 VS Code 擴充套件和 CLI 各實測一次：故意要 AI「直接幫我做簡報」，確認會被擋下。
 
 ## 檢查腳本
