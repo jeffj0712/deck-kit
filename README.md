@@ -10,23 +10,24 @@ brief → 故事線 → ghost deck →【你輸入 /approve-ghost】→ 樣板�
 
 需要：Claude Code（CLI 或 VS Code 擴充套件）、Python 3、`pip install python-pptx`。實際產生投影片仍由 pptx skill 負責，請一併安裝。
 
-在 Claude Code 對話框輸入：
+**VS Code 擴充套件**：在 Claude Code 面板輸入 `/plugins`（有 s）開啟 Manage plugins。
+1. 到 **Marketplaces** 分頁，輸入 `jeffj0712/deck-kit` 加入。
+2. 到 **Plugins** 分頁，找到 `deck-kit`，按 **Install**，範圍選 **Install for you**。
 
-```
-/plugin marketplace add jeffj0712/deck-kit
-/plugin install deck-kit@jeffj-deck-kit
-```
+VS Code 擴充套件不支援 `/plugin`（沒有 s），輸入後會出現「/plugin isn't available in this environment.」。
 
-或在終端機執行：
+**終端機**（任何環境都可用）：
 
 ```
 claude plugin marketplace add jeffj0712/deck-kit
 claude plugin install deck-kit@jeffj-deck-kit
 ```
 
+CLI 的互動對話裡，也可以輸入 `/plugin marketplace add jeffj0712/deck-kit` 和 `/plugin install deck-kit@jeffj-deck-kit`。在同一台電腦上，用以上任一方式安裝到使用者範圍，終端機和 VS Code 都會套用。安裝後請開新對話，或在已開的對話輸入 `/reload-plugins`。
+
 這個 repo 是私有的，同事需要有讀取權限，且電腦上的 git 已登入 GitHub（例如裝好 `gh` 並執行過 `gh auth login`）。
 
-更新：`/plugin marketplace update jeffj-deck-kit`，或在 `/plugin` 的 Marketplaces 頁面開啟自動更新。
+更新：終端機執行 `claude plugin marketplace update jeffj-deck-kit`，或在 VS Code `/plugins` 的 Marketplaces 分頁按重新整理。
 
 ## 使用方式
 
