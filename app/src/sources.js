@@ -51,10 +51,18 @@ export class Sources {
     return out
   }
   same(rel) { try { return fs.readFileSync(this.full(rel)).equals(fs.readFileSync(this.backup(rel))) } catch { return false } }
+  /** 還原成執行前的內容。目前的內容不同時先另存一份，回傳另存的位置。 */
   restore(rel) {
     if (!this.has(rel) || !fs.existsSync(this.backup(rel))) throw new Error('找不到這份素材的備份')
-    const to = this.full(rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(this.backup(rel), to)
+    const to = this.full(rel); let kept = ''
+    if (fs.existsSync(to) && !this.same(rel)) {
+      const { dir, name, ext } = path.posix.parse(rel), base = path.posix.join('.deck/素材還原前', dir, name)
+      let n = 1; while (fs.existsSync(this.full(`${base}_${n}${ext}`))) n++
+      kept = `${base}_${n}${ext}`; fs.mkdirSync(path.dirname(this.full(kept)), { recursive: true }); fs.copyFileSync(to, this.full(kept), fs.constants.COPYFILE_EXCL)
+    }
+    fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(this.backup(rel), to)
     const s = fs.statSync(to); this.store.sources[rel] = `${s.mtimeMs}:${s.size}`
+    return kept
   }
   /** 使用者確認目前的內容沒問題：以目前內容更新備份。 */
   accept(rel) { if (this.has(rel) && fs.existsSync(this.full(rel))) { this.save(rel); const s = fs.statSync(this.full(rel)); this.store.sources[rel] = `${s.mtimeMs}:${s.size}` } }

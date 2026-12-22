@@ -346,7 +346,8 @@ test('原始素材有備份，AI 改寫前要先同意；指令改寫時會提�
   await engine.send('繼續', '繼續')
   assert.equal(asked.length, 2); assert.equal(read('out.txt'), '乙') // AI 自己產生的檔案不必問
   assert.ok(engine.sources.has('新素材.txt')); assert.equal(engine.sources.has('out.txt'), false)
-  engine.sources.restore('數據.csv'); assert.equal(read('數據.csv'), '1,2') // 沒處理提醒前，備份不會被蓋掉
+  fs.appendFileSync(f('數據.csv'), '使用者補寫')
+  assert.match(read(engine.sources.restore('數據.csv')), /指令\n使用者補寫/); assert.equal(read('數據.csv'), '1,2') // 沒處理提醒前，備份不會被蓋掉
 })
 
 test('舊版的簡報不會把 AI 產生的檔案當成素材', async t => {

@@ -74,7 +74,7 @@ function drawNotice() {
   $('notice').innerHTML = on ? `<span>AI 已完成這一輪，${p.type === 'questions' ? `有 ${p.questions.length} 題等你回答` : '等你審閱新的內容'}。你正在寫的內容會保留。</span><button class="go">查看</button>` : ''
   const b = (a, x, t) => `<button data-alert="${a.id}" data-act="${x}">${t}</button>`
   const d = S.deck, h = d?.halt, h1 = (t, btn) => `<div><span>${t}</span>${btn}</div>`, hb = (x, t, go) => `<button ${go ? 'class="go"' : ''} data-halt="${x}">${t}</button>`
-  const src = a => `<div><span>原始素材「${esc(a.name)}」在 AI 執行期間${a.gone ? '被刪除或移走' : '有變更'}。${a.backup ? '如果不是你做的，可以還原成執行前的內容。' : '檔案太大，沒有備份。請確認是不是你做的。'}</span>${a.backup ? b(a, 'restore', '還原素材') : ''}${a.gone ? '' : b(a, 'open', '開啟位置')}${b(a, 'ok', a.gone ? '不需要，關閉提醒' : '保留現狀')}</div>`
+  const src = a => `<div><span>原始素材「${esc(a.name)}」在 AI 執行期間${a.gone ? '被刪除或移走' : '有變更'}。${a.backup ? '如果不是你做的，可以還原成執行前的內容，目前的內容會另存一份。' : '檔案太大，沒有備份。請確認是不是你做的。'}</span>${a.backup ? b(a, 'restore', '還原素材') : ''}${a.gone ? '' : b(a, 'open', '開啟位置')}${b(a, 'ok', a.gone ? '不需要，關閉提醒' : '保留現狀')}</div>`
   $('alerts').innerHTML = S.recent.filter(x => x.dir !== d?.dir && ['permit', 'pending', 'halt'].includes(x.status)).map(x => h1(`另一份簡報「${esc(x.name)}」${STATUS[x.status]}。`, `<button data-other="${esc(x.dir)}">前往</button>`)).join('')
     + (d?.gone ? h1('找不到這份簡報的資料夾，可能已改名、搬移或刪除。重新指定位置後，對話、評語與進度都會接續。', '<button class="go" data-halt="relocate">重新指定位置</button>') : '')
     + (d?.retry ? h1(`連線異常：${esc(d.retry.why)}正在自動重試（第 ${d.retry.attempt} 次，最多 ${d.retry.max} 次）。`, '') : '')

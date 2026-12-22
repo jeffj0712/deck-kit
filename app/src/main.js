@@ -465,8 +465,9 @@ const handlers = {
     if (action === 'open') { const err = await shell.openPath(path.dirname(c.deck.inside(a.to || a.name || '.'))); if (err) throw new Error(err); return snapshot() }
     if (action !== 'ok' && c.engine.running) throw new Error('AI 執行中，請等這一輪結束或先停止。')
     if (action === 'back') c.deck.putBack(a.to, a.name)
-    if (a.kind === 'source') { if (action === 'restore') c.engine.sources.restore(a.name); else if (action === 'ok') c.engine.sources.accept(a.name) } else if (action === 'restore') c.engine.versions.restore(a.name, a.n)
-    if (action !== 'ok') c.engine.log('info', action === 'back' ? `已把 ${a.name} 放回簡報資料夾` : `已把 ${a.name} 還原成指令執行前的內容`)
+    let kept = ''
+    if (a.kind === 'source') { if (action === 'restore') kept = c.engine.sources.restore(a.name); else if (action === 'ok') c.engine.sources.accept(a.name) } else if (action === 'restore') c.engine.versions.restore(a.name, a.n)
+    if (action !== 'ok') c.engine.log('info', action === 'back' ? `已把 ${a.name} 放回簡報資料夾` : `已把 ${a.name} 還原成指令執行前的內容` + (kept ? `。還原前的內容另存在 ${kept}` : ''), { back: true })
     c.store.alerts = c.store.alerts.filter(x => x !== a); c.save()
     await refresh(); return snapshot()
   },
