@@ -1,0 +1,84 @@
+// 簡報資料夾：呼叫 Python 腳本讀取狀態、核准、產生縮圖。
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+
+export function run(cmd, args, { env, cwd, input, timeout = 120000 } = {}) {
+  return new Promise(resolve => {
+    let out = '', err = '', done = false
+    const end = r => { if (!done) { done = true; clearTimeout(t); resolve(r) } }
+    const p = spawn(cmd, args, { env, cwd, windowsHide: true })
+    const t = setTimeout(() => { p.kill(); end({ code: -1, out, err: err + '執行逾時' }) }, timeout)
+    p.stdout.setEncoding('utf8').on('data', d => { out += d })
+    p.stderr.setEncoding('utf8').on('data', d => { err += d })
+    p.on('error', e => end({ code: -1, out, err: e.message }))
+    p.on('close', code => end({ code, out, err }))
+    p.stdin.on('error', () => {})
+    p.stdin.end(input || '')
+  })
+}
+
+export class Deck {
+  constructor({ dir, pluginDir, pyDir, env, tmpDir }) {
+    Object.assign(this, { dir, pluginDir, pyDir, env, tmpDir })
+    this.scripts = path.join(pluginDir, 'scripts')
+  }
+
+  async python(args, opt = {}) {
+    if (!this.py) {
+      for (const [c, pre] of process.platform === 'win32' ? [['py', ['-3']], ['python', []], ['python3', []]] : [['python3', []], ['python', []]]) {
+        const r = await run(c, [...pre, '-c', 'import sys;sys.exit(sys.version_info[0]!=3)'], { env: this.env })
+        if (r.code === 0) { this.py = [c, pre]; break }
+      }
+      if (!this.py) return { code: -1, out: '', err: '找不到 Python 3' }
+    }
+    return run(this.py[0], [...this.py[1], ...args], { env: this.env, ...opt })
+  }
+
+  async json(script, args) {
+    const r = await this.python([path.join(this.pyDir, script), this.scripts, ...args], { timeout: 330000 })
+    if (r.code !== 0) throw new Error(r.err.trim().split('\n').pop() || '腳本執行失敗')
+    return JSON.parse(r.out)
+  }
+
+  state() { return this.json('deck_state.py', [this.dir]) }
+
+  /** 限制在簡報資料夾內，連結指到外面也不接受。 */
+  inside(rel) {
+    const root = fs.realpathSync(this.dir), full = fs.realpathSync(path.resolve(root, rel))
+    if (full !== root && !full.startsWith(root + path.sep)) throw new Error('檔案不在簡報資料夾內')
+    return full
+  }
+
+  async pptx(rel) {
+    const full = this.inside(rel)
+    if (!/\.pptx$/i.test(full)) throw new Error('只能開啟 pptx')
+    const out = fs.mkdtempSync(path.join(this.tmpDir || os.tmpdir(), 'deck-view-'))
+    try {
+      const d = await this.json('pptx_state.py', [full, out])
+      for (const s of d.slides) if (s.image) s.image = 'data:image/png;base64,' + fs.readFileSync(s.image).toString('base64')
+      return { ...d, path: rel }
+    } finally { fs.rmSync(out, { recursive: true, force: true }) }
+  }
+
+  /** 使用者按下核准。走 deck-kit 關卡原本的核准程式，紀錄格式與 /approve-ghost 相同。 */
+  async approve(sessionId) {
+    const r = await this.python([path.join(this.scripts, 'gate.py')], {
+      cwd: this.dir,
+      input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '/approve-ghost', cwd: this.dir, session_id: sessionId || 'app' }),
+    })
+    const msg = (() => { try { return JSON.parse(r.out).hookSpecificOutput?.additionalContext } catch { return null } })()
+    if (!msg || (await this.state()).approval !== 'valid') throw new Error('核准沒有寫入：' + (r.err.trim() || r.out || '關卡沒有回應'))
+    return msg
+  }
+
+  /** 工具執行前的關卡檢查。與 plugin 的 hook 是同一支腳本，但這裡出錯時一律擋下。 */
+  async gate(input) {
+    const r = await this.python([path.join(this.scripts, 'gate.py')], { cwd: this.dir, input: JSON.stringify(input), timeout: 15000 })
+    if (r.code !== 0 || /gate 錯誤/.test(r.err)) return { deny: 'deck-kit 關卡無法執行，為安全起見先擋下：' + r.err.trim().slice(-200) }
+    if (!r.out.trim()) return {}
+    const h = JSON.parse(r.out).hookSpecificOutput
+    return h?.permissionDecision === 'deny' ? { deny: h.permissionDecisionReason } : {}
+  }
+}

@@ -6,6 +6,8 @@
 brief → 故事線 → ghost deck →【你輸入 /approve-ghost】→ 樣板頁 → 量產 → 檢查 → 交付
 ```
 
+> 獨立桌面應用（開發中）在 [`app/`](app/README.md)。
+
 ## 安裝
 
 需要：Claude Code（CLI 或 VS Code 擴充套件）、Python 3、`pip install python-pptx`。實際產生投影片仍由 pptx skill 負責，請一併安裝。

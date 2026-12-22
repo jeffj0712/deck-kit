@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""把簡報資料夾的狀態輸出成 JSON，供介面顯示。用法：deck_state.py <plugin 的 scripts 目錄> <簡報資料夾>"""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import gate  # noqa: E402
+import ghostdeck  # noqa: E402
+
+deck = os.path.abspath(sys.argv[2])
+
+
+def read(name):
+    try:
+        with open(os.path.join(deck, name), encoding="utf-8-sig", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+ghost = read("ghostdeck.md")
+pages = []
+for p in ghostdeck.ordered(ghostdeck.parse_ghostdeck(ghost or "")):
+    f = p["fields"]
+    pages.append({"page": p["page"], "title": f.get("標題", ""), "points": p["points"], "chart": f.get("圖表", ""),
+                  "source": f.get("資料來源", ""), "node": f.get("故事線節點", ""), "note": f.get("備註", ""),
+                  "appendix": ghostdeck.is_appendix(p)})
+
+approval, changes = "none", ""
+rec = gate.load_approval(deck)
+if rec and rec.get("target"):
+    path = os.path.join(deck, rec["target"])
+    ok = os.path.isfile(path) and gate.file_hash(path) == rec.get("sha256")
+    if ok and rec.get("kind") == "brief" and ghost is not None:
+        ok = False
+    approval = "valid" if ok else "stale"
+    if not ok:
+        changes = (gate.approval_changes(deck) or {}).get("text", "")
+
+files = []
+for root, dirs, names in os.walk(deck):
+    dirs[:] = [d for d in dirs if not d.startswith(".") and d != "node_modules"]
+    if os.path.relpath(root, deck).count(os.sep) >= 1:
+        dirs[:] = []
+    for n in names:
+        if n.lower().endswith(".pptx") and not n.startswith(("~$", ".")):
+            full = os.path.join(root, n)
+            files.append({"path": os.path.relpath(full, deck).replace(os.sep, "/"), "mtime": os.path.getmtime(full)})
+files.sort(key=lambda x: -x["mtime"])
+
+out = {"brief": read("brief.md"), "storyline": read("storyline.md"), "hasGhost": ghost is not None, "pages": pages,
+       "approval": approval, "changes": changes, "todo": ghostdeck.todo_count(ghost or ""), "pptx": files}
+sys.stdout.buffer.write(json.dumps(out, ensure_ascii=False).encode("utf-8"))

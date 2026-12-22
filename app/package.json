@@ -1,0 +1,72 @@
+{
+  "name": "deck-kit-app",
+  "productName": "簡報審稿台",
+  "version": "0.1.0",
+  "description": "deck-kit 的桌面應用：逐題回答、圈選評語、核准 ghost deck",
+  "private": true,
+  "type": "module",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "dist": "electron-builder"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.354",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "tw.jeffj.deck-kit-app",
+    "productName": "簡報審稿台",
+    "files": [
+      "src/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "py",
+        "to": "py",
+        "filter": [
+          "**/*.py"
+        ]
+      },
+      {
+        "from": "../plugins/deck-kit",
+        "to": "deck-kit",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**"
+        ]
+      }
+    ],
+    "asarUnpack": [
+      "node_modules/@anthropic-ai/claude-agent-sdk-*/**"
+    ],
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "identity": "-",
+      "hardenedRuntime": false,
+      "category": "public.app-category.business"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "linux": {
+      "target": [
+        "dir"
+      ],
+      "executableName": "deck-kit-app"
+    }
+  }
+}

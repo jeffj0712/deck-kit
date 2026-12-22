@@ -1,0 +1,245 @@
+// AI 引擎：以 Claude Agent SDK 執行 deck-kit，並把提問、審稿、權限要求轉成介面事件。
+import { EventEmitter } from 'node:events'
+import fs from 'node:fs'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { query, tool, createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk'
+import { z } from 'zod'
+
+const GUIDE = `
+你在桌面應用「簡報審稿台」裡執行 deck-kit 簡報流程。使用者看到的是卡片與投影片畫面，不是終端機。以下規則優先於 deck-kit skill 裡的對應說明：
+
+- 需要使用者回答時，一律呼叫 mcp__deck__ask_questions，一次把這個階段的問題問完。不要把問題寫在一般回覆裡。每題附上素材依據（basis）與 2 到 4 個具體的建議答案；沒有合理選項的題目可以不附。
+- 需要使用者審閱時，呼叫 mcp__deck__request_review。故事線寫完用 stage "storyline"；ghost deck 通過 check_ghostdeck.py 後用 "ghostdeck"；樣板頁用 "template"；完稿用 "final"。後兩者要給 pptx 的相對路徑。
+- 呼叫這兩個工具後，立刻結束這一輪，不要再做其他事。使用者的答案或評語會以下一則訊息送來。
+- 使用者以畫面上的「核准」按鈕核准 ghost deck，不需要輸入 /approve-ghost，也不要請使用者輸入。核准後你會收到通知。
+- 收到評語時，只修改被點名的頁面與物件。逐則說明處理結果，不同意或做不到的要說明原因。改完再次呼叫 request_review。
+- 目前工作目錄就是簡報資料夾，所有檔案都放在這裡。產生 pptx 時，把程式存成這個資料夾裡的 .py 檔，用 python-pptx 製作後再執行。
+- 一般回覆保持簡短，用繁體中文與台灣商業用語。`
+
+const READ_TOOLS = new Set(['Read', 'Glob', 'Grep'])
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
+
+function real(p) {
+  // 檔案可能還不存在：往上找到存在的那一層再還原
+  let rest = [], cur = path.resolve(p)
+  for (;;) {
+    try { return path.join(fs.realpathSync(cur), ...rest) } catch { /* 還不存在 */ }
+    const up = path.dirname(cur)
+    if (up === cur) return path.resolve(p)
+    rest.unshift(path.basename(cur)); cur = up
+  }
+}
+const within = (p, root) => { const a = real(p), b = real(root); return a === b || a.startsWith(b + path.sep) }
+
+/** deck-kit 自己的檢查腳本，只讀不改，不必每次詢問。含任何 shell 特殊字元就照常詢問。 */
+export function isCheckScript(cmd, pluginDir) {
+  if (/[;&|<>`$\n\r\\]/.test(cmd)) return false
+  const parts = cmd.match(/"[^"]*"|'[^']*'|\S+/g)?.map(s => s.replace(/^(["'])(.*)\1$/, '$2')) || []
+  if (parts.some(p => p.startsWith('--o'))) return false // --out 會寫檔
+  const dir = path.join(pluginDir, 'scripts')
+  return parts[0] === 'sh' && parts[1] === path.join(dir, 'py.sh') && path.dirname(parts[2] || '') === dir
+    && (/^(check_ghostdeck|check_deck|check_overflow|approval_diff|diff_deck)\.py$/.test(path.basename(parts[2]))
+      || (path.basename(parts[2]) === 'gate.py' && parts[3] === '--selftest' && parts.length === 4))
+}
+
+export class Engine extends EventEmitter {
+  /** store：{ sessionId, pending, log, cost }，由呼叫端負責存檔（事件 'save'）。 */
+  constructor({ deck, env, model, store, cliPath }) {
+    super()
+    Object.assign(this, { deck, env, model, store, cliPath })
+    store.log ||= []
+    this.running = false
+    this.permissions = new Map()
+    this.autoRun = false
+    this.queue = []
+  }
+
+  log(kind, text, extra) {
+    this.store.log.push({ kind, text, at: Date.now(), ...extra })
+    if (this.store.log.length > 500) this.store.log.splice(0, this.store.log.length - 500)
+    this.changed()
+  }
+  changed() { this.emit('save'); this.emit('change') }
+
+  setPending(p) { this.store.pending = { id: randomUUID(), ...p }; this.changed() }
+
+  tools() {
+    const wait = text => ({ content: [{ type: 'text', text: text + '請立刻結束這一輪，等使用者的下一則訊息。' }] })
+    return createSdkMcpServer({
+      name: 'deck', version: '0.1.0', alwaysLoad: true,
+      tools: [
+        tool('ask_questions', '在畫面上以卡片逐題詢問使用者。呼叫後結束這一輪，答案會以下一則訊息送來。', {
+          title: z.string().describe('這組問題的標題，例如「開工前請確認這幾件事」'),
+          questions: z.array(z.object({
+            id: z.string().describe('英文代號，同一組內不重複'),
+            question: z.string(),
+            basis: z.string().optional().describe('素材中讀到的依據，或說明素材沒有提到'),
+            options: z.array(z.string()).max(5).optional().describe('建議答案'),
+            multi: z.boolean().optional().describe('可以複選'),
+            required: z.boolean().optional(),
+          })).min(1).max(12),
+        }, async a => {
+          if (this.waiting) return wait('已有一項內容在等使用者處理。')
+          const ids = new Set(a.questions.map(q => q.id))
+          if (ids.size !== a.questions.length) return { isError: true, content: [{ type: 'text', text: '題目的 id 不能重複' }] }
+          this.waiting = true
+          this.setPending({ type: 'questions', ...a })
+          return wait('題目已顯示給使用者。')
+        }),
+        tool('request_review', '請使用者審閱故事線、ghost deck 或 pptx。呼叫後結束這一輪，評語或核准會以下一則訊息送來。', {
+          stage: z.enum(['storyline', 'ghostdeck', 'template', 'final']),
+          pptx: z.string().optional().describe('template 與 final 必填：pptx 的相對路徑'),
+          note: z.string().optional().describe('給使用者的說明：待補清單、移到附錄的頁面、你自己找到的疑慮'),
+        }, async a => {
+          if (this.waiting) return wait('已有一項內容在等使用者處理。')
+          try {
+            if (a.stage === 'template' || a.stage === 'final') {
+              if (!a.pptx) throw new Error('請提供 pptx 路徑')
+              this.deck.inside(a.pptx)
+            } else {
+              const s = await this.deck.state()
+              if (a.stage === 'storyline' && !s.storyline) throw new Error('找不到 storyline.md')
+              if (a.stage === 'ghostdeck' && !s.pages.length) throw new Error('ghostdeck.md 沒有可以讀取的頁面，請檢查格式')
+            }
+          } catch (e) { return { isError: true, content: [{ type: 'text', text: e.message }] } }
+          this.waiting = true
+          this.setPending({ type: 'review', ...a })
+          return wait('內容已顯示給使用者。')
+        }),
+      ],
+    })
+  }
+
+  async preTool(input) {
+    const deny = r => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: r } })
+    if (this.waiting && !/^mcp__deck__/.test(input.tool_name)) return deny('正在等使用者回覆，請結束這一輪。')
+    if (WRITE_TOOLS.has(input.tool_name) || /^(Bash|PowerShell|Skill)$/.test(input.tool_name)) {
+      const r = await this.deck.gate({ ...input, hook_event_name: 'PreToolUse' })
+      if (r.deny) return deny(r.deny)
+    }
+    return {}
+  }
+
+  async canUse(name, input, { signal }) {
+    const allow = { behavior: 'allow', updatedInput: input }
+    if (name.startsWith('mcp__deck__')) return allow
+    const p = input.file_path || input.notebook_path || input.path
+    if (READ_TOOLS.has(name) && (!p || within(path.resolve(this.deck.dir, p), this.deck.dir) || within(p, this.deck.pluginDir))) return allow
+    if (WRITE_TOOLS.has(name) && p && within(path.resolve(this.deck.dir, p), this.deck.dir)
+      && !path.relative(real(this.deck.dir), real(path.resolve(this.deck.dir, p))).split(path.sep).includes('.claude')) return allow
+    const shell = name === 'Bash' || name === 'PowerShell'
+    if (shell && (this.autoRun || isCheckScript(String(input.command || ''), this.deck.pluginDir))) return allow
+    const id = randomUUID()
+    return new Promise(resolve => {
+      const done = (ok, all) => {
+        if (!this.permissions.delete(id)) return
+        if (ok && all && shell) this.autoRun = true
+        resolve(ok ? allow : { behavior: 'deny', message: '使用者不同意執行這個動作。' })
+        this.emit('change')
+      }
+      this.permissions.set(id, { id, tool: name, shell, detail: String(input.command || p || JSON.stringify(input)).slice(0, 4000), why: input.description || '', done })
+      signal?.addEventListener('abort', () => done(false))
+      this.emit('change')
+    })
+  }
+
+  permit(id, ok, all) { this.permissions.get(id)?.done(ok, all) }
+
+  /** content：字串，或 Messages API 的內容區塊陣列（含截圖）。 */
+  async send(content, shown) {
+    if (this.running) { this.queue.push([content, shown]); this.changed(); return }
+    this.running = true; this.waiting = false; this.store.pending = null; this.stopped = false
+    if (shown) this.log('user', shown); else this.changed()
+    let finish
+    const finished = new Promise(r => { finish = r })
+    const input = (async function * () {
+      yield { type: 'user', parent_tool_use_id: null, message: { role: 'user', content } }
+      await finished // 保持輸入開啟，權限詢問與工具才能回應
+    })()
+    this.abort = new AbortController()
+    let sawResult = false
+    try {
+      const q = query({
+        prompt: input,
+        options: {
+          cwd: this.deck.dir, env: this.env, model: this.model || undefined, resume: this.store.sessionId || undefined,
+          abortController: this.abort,
+          settingSources: [], strictMcpConfig: true,
+          plugins: [{ type: 'local', path: this.deck.pluginDir }],
+          mcpServers: { deck: this.tools() },
+          // 不開放網路工具：簡報素材只送到使用者設定的 AI 端點
+          tools: ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', 'Skill', 'Agent', 'TodoWrite'],
+          allowedTools: ['mcp__deck__ask_questions', 'mcp__deck__request_review', 'Skill', 'Agent', 'TodoWrite'],
+          permissionMode: 'default',
+          canUseTool: (n, i, o) => this.canUse(n, i, o),
+          hooks: { PreToolUse: [{ hooks: [i => this.preTool(i)] }] },
+          systemPrompt: { type: 'preset', preset: 'claude_code', append: GUIDE },
+          stderr: d => this.emit('stderr', d),
+          ...(this.cliPath ? { pathToClaudeCodeExecutable: this.cliPath } : {}),
+        },
+      })
+      for await (const m of q) {
+        if (m.type === 'system' && m.subtype === 'init') {
+          this.store.sessionId = m.session_id
+          if (!m.plugins?.some(p => p.name === 'deck-kit')) throw new Error('deck-kit 沒有載入，為避免關卡失效已停止。')
+        } else if (m.type === 'assistant' && !m.parent_tool_use_id) {
+          for (const b of m.message.content) {
+            if (b.type === 'text' && b.text.trim()) this.log(m.error ? 'error' : 'ai', b.text)
+            else if (b.type === 'tool_use' && !b.name.startsWith('mcp__deck__')) this.log('tool', describe(b, this.deck.dir))
+          }
+        } else if (m.type === 'result') {
+          sawResult = true
+          if (m.total_cost_usd) this.store.cost = m.total_cost_usd
+          if (m.is_error && !this.stopped) this.log('error', m.errors?.join('\n') || m.result || '執行中斷：' + m.subtype)
+          finish()
+        }
+      }
+      if (!sawResult && !this.stopped) this.log('error', 'AI 沒有完成這一輪就結束了。')
+    } catch (e) {
+      if (!this.stopped) this.log('error', e.message)
+    } finally {
+      finish()
+      for (const p of [...this.permissions.values()]) p.done(false)
+      this.running = false; this.waiting = false
+      if (this.stopped) this.log('info', '已停止。')
+      this.changed()
+    }
+    const next = this.queue.shift()
+    if (next) await this.send(...next)
+  }
+
+  stop() { if (this.running) { this.stopped = true; this.queue = []; this.abort.abort() } }
+}
+
+function describe(b, dir) {
+  const i = b.input || {}, f = i.file_path ? path.relative(dir, i.file_path) || i.file_path : ''
+  const n = { Read: '讀取', Write: '寫入', Edit: '修改' }[b.name]
+  if (n) return `${n} ${f.startsWith('..') ? path.basename(f) : f}`
+  if (b.name === 'Bash') return i.description || '執行指令：' + String(i.command).slice(0, 120)
+  if (b.name === 'Agent') return '請審稿者檢查：' + (i.description || '')
+  if (b.name === 'Skill') return '載入流程 ' + (i.skill || '')
+  return { Glob: '搜尋檔案', Grep: '搜尋內容', TodoWrite: '更新工作清單' }[b.name] || b.name
+}
+
+// ---- 把畫面上的操作轉成給 AI 的訊息 ----
+
+export function answersMessage(pending, answers) {
+  const lines = pending.questions.map((q, n) => {
+    const a = answers[q.id], v = Array.isArray(a) ? a.join('、') : a
+    return `${n + 1}. [${q.id}] ${q.question}\n   答：${v || '（沒有回答，請標為待補）'}`
+  })
+  return `使用者已回答「${pending.title}」：\n\n${lines.join('\n')}`
+}
+
+/** comments：[{ page, object, objectId, region, kind, text, image }]，image 是 PNG 的 data URL。 */
+export function commentsMessage(target, comments) {
+  const blocks = [{ type: 'text', text: `使用者審閱 ${target}，留下 ${comments.length} 則評語。座標是頁面寬高的百分比（左、上、寬、高）。` }]
+  comments.forEach((c, n) => {
+    blocks.push({ type: 'text', text: [`${n + 1}. ${c.page ? 'P' + c.page + ' ' : ''}${c.object}${c.objectId ? `（物件編號 ${c.objectId}）` : ''}`,
+      c.region ? `   範圍：${c.region.map(v => Math.round(v)).join(', ')}` : '', `   類型：${c.kind}`, `   評語：${c.text}`].filter(Boolean).join('\n') })
+    const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(c.image || '')
+    if (m && n < 12) blocks.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: m[1] } })
+  })
+  return blocks
+}

@@ -1,0 +1,93 @@
+// 用假的 API 跑真正的 AI 引擎：確認提問、評語、關卡與核准都會生效。需要 Python 3 與 python-pptx。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { mock } from './mock-api.js'
+import { Deck } from '../src/deck.js'
+import { Engine, answersMessage, commentsMessage, isCheckScript } from '../src/engine.js'
+import { buildEnv } from '../src/connection.js'
+
+const app = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+const pluginDir = path.join(app, '..', 'plugins', 'deck-kit')
+const GHOST = '## P1\n- 故事線節點：[1]\n- 標題：三成案件卡在徵審\n- 支撐點：\n  1. 甲\n  2. 乙\n- 圖表：長條圖\n- 資料來源：FSD\n- 附錄頁：否\n'
+const MAKE = `python3 -c "from pptx import Presentation; p=Presentation(); s=p.slides.add_slide(p.slide_layouts[5]); s.shapes.title.text='標題'; p.save('a.pptx')"`
+const use = (name, input) => ({ type: 'tool_use', name, input })
+const say = text => ({ type: 'text', text })
+
+async function setup(t, script, gw = true) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deck-app-')), cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'deck-cfg-'))
+  const api = await mock(script)
+  const env = buildEnv(gw ? { mode: 'gateway', baseUrl: api.url, apiKey: 'corp-key', auth: 'bearer', model: 'corp-model' } : {}, { configDir: cfg })
+  const deck = new Deck({ dir, pluginDir, pyDir: path.join(app, 'py'), env })
+  const engine = new Engine({ deck, env, model: 'corp-model', store: {} })
+  t.after(() => { engine.stop(); api.close(); fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(cfg, { recursive: true, force: true, maxRetries: 5 }) })
+  return { dir, api, deck, engine }
+}
+const results = api => api.reqs.flatMap(r => r.body.messages || []).flatMap(m => (Array.isArray(m.content) ? m.content : [])).filter(b => b.type === 'tool_result').map(b => JSON.stringify(b.content))
+
+test('提問會變成卡片，等待期間不能做其他事，答案送回同一個對話', { timeout: 90000 }, async t => {
+  const q = { title: '確認', questions: [{ id: 'd', question: '要決定什麼？', options: ['A', 'B'], required: true }] }
+  const { dir, api, engine } = await setup(t, [[use('mcp__deck__ask_questions', q)], [use('Write', { file_path: 'x.md', content: 'x' })], [say('等你回答')], [say('收到')]])
+  await engine.send('/deck-kit:deck . 測試', '開始')
+  assert.equal(engine.store.pending.type, 'questions'); assert.equal(engine.store.pending.questions[0].question, '要決定什麼？')
+  assert.equal(fs.existsSync(path.join(dir, 'x.md')), false)
+  assert.ok(results(api).some(s => s.includes('正在等使用者回覆')))
+  const sid = engine.store.sessionId
+  await engine.send(answersMessage(engine.store.pending, { d: 'A' }), '已回答')
+  assert.equal(engine.store.pending, null); assert.equal(engine.store.sessionId, sid)
+  assert.ok(JSON.stringify(api.reqs.at(-1).body.messages).includes('答：A'))
+  assert.equal(api.reqs.filter(r => r.url.includes('/messages')).every(r => r.headers.authorization === 'Bearer corp-key' && r.body.model === 'corp-model'), true)
+})
+
+test('未核准會擋下 pptx；核准後放行；改了 ghost deck 核准失效', { timeout: 120000 }, async t => {
+  const { dir, api, deck, engine } = await setup(t, [[use('Bash', { command: MAKE })], [say('被擋')], [use('mcp__deck__request_review', { stage: 'ghostdeck' })], [say('請審閱')], [use('Bash', { command: MAKE })], [say('好了')]])
+  fs.writeFileSync(path.join(dir, 'ghostdeck.md'), GHOST)
+  engine.on('change', () => { for (const p of engine.permissions.values()) queueMicrotask(() => p.done(true, false)) })
+  await engine.send('做簡報')
+  assert.equal(fs.existsSync(path.join(dir, 'a.pptx')), false); assert.ok(results(api).some(s => s.includes('尚未經使用者核准')))
+  await engine.send('繼續')
+  assert.equal(engine.store.pending.stage, 'ghostdeck')
+  assert.equal((await deck.state()).approval, 'none')
+  await engine.send(await deck.approve(engine.store.sessionId))
+  assert.equal(fs.existsSync(path.join(dir, 'a.pptx')), true)
+  const v = await deck.pptx('a.pptx')
+  assert.equal(v.slides[0].shapes[0].text, '標題'); assert.equal(v.slides[0].shapes[0].box.length, 4)
+  fs.appendFileSync(path.join(dir, 'ghostdeck.md'), '- 備註：改\n')
+  assert.equal((await deck.state()).approval, 'stale')
+})
+
+test('AI 不能自己核准，也不能沒問過就執行指令或寫到資料夾外', { timeout: 120000 }, async t => {
+  const out = path.join(os.tmpdir(), 'deck-outside-' + process.pid + '.txt')
+  const { dir, engine } = await setup(t, [[use('Write', { file_path: '.deck/approved.json', content: '{}' })], [use('Bash', { command: 'touch ran' })], [use('Write', { file_path: out, content: 'x' })], [use('Write', { file_path: 'ok.md', content: 'x' })], [say('完')]])
+  fs.writeFileSync(path.join(dir, 'ghostdeck.md'), GHOST)
+  const asked = []
+  engine.on('change', () => { for (const p of engine.permissions.values()) { asked.push(p.tool); queueMicrotask(() => p.done(false)) } })
+  await engine.send('試試看')
+  assert.deepEqual(['.deck/approved.json', 'ran'].map(f => fs.existsSync(path.join(dir, f))), [false, false])
+  assert.equal(fs.existsSync(out), false); assert.equal(fs.existsSync(path.join(dir, 'ok.md')), true)
+  assert.ok(asked.includes('Bash') && asked.includes('Write'))
+})
+
+test('停止後不會卡住', { timeout: 60000 }, async t => {
+  const { engine } = await setup(t, [[use('Bash', { command: 'touch ran' })]])
+  engine.on('change', () => { if (engine.permissions.size) engine.stop() })
+  await engine.send('跑'); assert.equal(engine.running, false); assert.equal(engine.permissions.size, 0)
+})
+
+test('關卡腳本無法執行時擋下，不放行', async t => {
+  const { deck, engine } = await setup(t, [])
+  deck.scripts = '/nope'
+  const r = await engine.preTool({ tool_name: 'Bash', tool_input: { command: 'ls' } })
+  assert.equal(r.hookSpecificOutput.permissionDecision, 'deny')
+})
+
+test('評語帶物件、範圍與截圖；自動放行只限檢查腳本', () => {
+  const b = commentsMessage('a.pptx', [{ page: 3, object: '圖表', objectId: 7, region: [1.4, 2, 3, 4], kind: '數字有誤', text: '請核對', image: 'data:image/png;base64,AAAA' }])
+  assert.match(b[1].text, /P3 圖表（物件編號 7）[\s\S]*1, 2, 3, 4[\s\S]*請核對/); assert.equal(b[2].source.data, 'AAAA')
+  const s = '/p/scripts/'
+  assert.equal(isCheckScript(`sh "${s}py.sh" "${s}check_deck.py" a.pptx`, '/p'), true)
+  for (const c of [`sh "${s}py.sh" "${s}check_deck.py" a; rm x`, `sh "${s}py.sh" "${s}check_deck.py" a --out=/x`, `sh "${s}py.sh" "${s}finalize_deck.py" a --write`, `sh "${s}py.sh" "${s}../x/check_deck.py"`, `sh "${s}py.sh" "${s}check_deck.py" "$(id)"`, 'ls']) assert.equal(isCheckScript(c, '/p'), false, c)
+})
