@@ -1,12 +1,23 @@
-# deck-kit：簡報製作工作流程 plugin
+# deck-kit：簡報製作工作流程
 
-給 Claude Code 用的簡報製作流程。重點是一道 AI 無法自行跳過的關卡：ghost deck 沒有經過你親自核准，AI 就產生不出 pptx。
+簡報製作流程，可以當成 Claude Code 的 plugin 使用，也有獨立的桌面應用。重點是一道 AI 無法自行跳過的關卡：ghost deck 沒有經過你親自核准，AI 就產生不出 pptx。
 
 ```
-brief → 故事線 → ghost deck →【你輸入 /approve-ghost】→ 樣板頁 → 量產 → 檢查 → 交付
+brief → 故事線 → ghost deck →【你親自核准】→ 樣板頁 → 量產 → 檢查 → 交付
 ```
 
-> 獨立桌面應用（開發中）在 [`app/`](app/README.md)。
+## 選擇使用方式
+
+| | 桌面應用「簡報審稿台」（開發中） | Claude Code plugin |
+|---|---|---|
+| 操作方式 | 逐題回答、在投影片上圈選寫評語、按鈕核准 | 在 Claude Code 對話中輸入指令 |
+| 需要 | Claude API key，或公司提供的服務網址與 API key | Claude Code |
+| 核准 ghost deck | 按「核准 ghost deck」 | 輸入 `/approve-ghost` |
+| 說明 | [`app/README.md`](app/README.md) | 以下各節 |
+
+兩者使用同一套流程規則與檢查腳本。核准紀錄分開保存：在 plugin 核准過的 ghost deck，改用桌面應用時要重新核准。
+
+以下是 plugin 的說明。
 
 ## 安裝
 
@@ -137,6 +148,7 @@ claude plugin validate .
 ## 結構
 
 ```
+app/                                 桌面應用，說明見 app/README.md
 .claude-plugin/marketplace.json      marketplace 定義
 plugins/deck-kit/
 ├── .claude-plugin/plugin.json
