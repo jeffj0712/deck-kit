@@ -108,6 +108,7 @@ function reply(c, r) {
 const dropDraft = (c, key) => { if (c.store.drafts) delete c.store.drafts[key] }
 
 function clean(c) {
+  if (!c.kind && !c.text) throw new Error('評語沒有內容')
   return {
     page: Number.isInteger(c.page) ? c.page : undefined, object: str(c.object, 400), objectId: Number.isInteger(c.objectId) ? c.objectId : undefined,
     region: Array.isArray(c.region) && c.region.length === 4 ? c.region.map(Number) : undefined, kind: str(c.kind, 40), text: str(c.text),
@@ -208,7 +209,7 @@ const handlers = {
     if (!list.length && !text) throw new Error('沒有評語或回答')
     dropDraft(c, str(key, 500)); if (review) dropDraft(c, review.id)
     const content = [...(text ? [{ type: 'text', text: text + '\n\n使用者還沒有同意這一版。請依回答調整，再次呼叫 request_review。' }] : []), ...(list.length ? commentsMessage(str(target, 400), list) : [])]
-    c.engine.send(content, [text, list.length ? `送出 ${list.length} 則評語（${target}）` : ''].filter(Boolean).join('\n\n') + (list.length ? '\n' : '') + list.map((x, i) => `${i + 1}. ${x.page ? 'P' + x.page + ' ' : ''}${x.object}：${x.text}`).join('\n'))
+    c.engine.send(content, [text, list.length ? `送出 ${list.length} 則評語（${target}）` : ''].filter(Boolean).join('\n\n') + (list.length ? '\n' : '') + list.map((x, i) => `${i + 1}. ${x.page ? 'P' + x.page + ' ' : ''}${x.object}：${[x.kind, x.text].filter(Boolean).join('，')}`).join('\n'))
   },
   draft({ key, value }) {
     const c = need(); c.store.drafts ||= {}
@@ -234,6 +235,14 @@ const handlers = {
   permit({ id, ok, all }) { need().engine.permit(id, !!ok, !!all) },
   stop() { need().engine.stop() },
   pptx(rel) { return need().deck.pptx(str(rel, 1000)) },
+  async archive(rel) {
+    const c = need()
+    if (c.engine.running) throw new Error('AI 執行中，請先停止再整理檔案。')
+    if (c.store.pending?.pptx && c.deck.inside(c.store.pending.pptx) === c.deck.inside(str(rel, 1000))) throw new Error('這份正在等你審閱，不能收起來。')
+    if (c.store.drafts?.['c:' + rel]?.length) throw new Error('這份還有評語沒送出，請先送出或刪除。')
+    c.deck.toOld(rel, { move: true })
+    await refresh(); return snapshot()
+  },
   async openFile(rel) {
     const f = need().deck.inside(str(rel || '.', 1000))
     if (fs.statSync(f).isFile() && !/\.(pptx|md)$/i.test(f)) throw new Error('不支援的檔案')

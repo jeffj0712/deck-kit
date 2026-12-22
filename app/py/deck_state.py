@@ -41,7 +41,7 @@ if rec and rec.get("target"):
 
 files = []
 for root, dirs, names in os.walk(deck):
-    dirs[:] = [d for d in dirs if not d.startswith(".") and d != "node_modules"]
+    dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules", "舊版")]
     if os.path.relpath(root, deck).count(os.sep) >= 1:
         dirs[:] = []
     for n in names:

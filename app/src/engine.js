@@ -16,6 +16,9 @@ const GUIDE = `
 - 使用者以畫面上的「核准」按鈕核准 ghost deck，不需要輸入 /approve-ghost，也不要請使用者輸入。核准後你會收到通知。
 - 收到評語時，只修改被點名的頁面與物件。逐則說明處理結果，不同意或做不到的要說明原因。改完再次呼叫 request_review。
 - 目前工作目錄就是簡報資料夾，所有檔案都放在這裡。產生 pptx 時，把程式存成這個資料夾裡的 .py 檔，用 python-pptx 製作後再執行。
+- 整份簡報只用一個 pptx 檔名：樣板頁、量產、依評語修改都寫進同一個檔，直接覆寫，不要加版本號或另存新檔。流程規定的「_製作版」「_發布版」「_AI初稿」各保留一份，重做時覆寫。
+- 訊息提到使用者手動改過 pptx 時，以目前的檔案為底修改，不要重新產生而蓋掉使用者的修改。
+- 評語只有類型、沒有文字時，依類型和圈選位置判斷怎麼改；要用到素材沒有的數字或事實時標「待補」，不要自行編寫。
 - 一般回覆保持簡短，用繁體中文與台灣商業用語。`
 
 const QUESTIONS = z.array(z.object({
@@ -159,11 +162,26 @@ export class Engine extends EventEmitter {
 
   permit(id, ok, all) { this.permissions.get(id)?.done(ok, all) }
 
+  /** AI 會覆寫同一個 pptx。上一輪之後使用者若自己改過，先備份，再提醒 AI 以目前檔案為準。 */
+  keepEdits(content) {
+    const seen = this.store.pptxSeen
+    if (!seen) return content
+    let edited = []
+    try { const now = this.deck.pptxTimes(); edited = Object.keys(now).filter(n => seen[n] && seen[n] !== now[n]) } catch { return content }
+    if (!edited.length) return content
+    for (const n of edited) {
+      try { this.log('info', `你改過 ${n}，已備份到 ${this.deck.toOld(n, { tag: '_手動修改' })}`) } catch (e) { this.log('error', `無法備份你改過的 ${n}：${e.message}`) }
+    }
+    const text = `使用者在上一輪之後手動改過：${edited.join('、')}。請以目前的檔案為底修改，不要重新產生而蓋掉這些修改。`
+    return typeof content === 'string' ? `${content}\n\n${text}` : [...content, { type: 'text', text }]
+  }
+
   /** content：字串，或 Messages API 的內容區塊陣列（含截圖）。 */
   async send(content, shown) {
     if (this.running) { this.queue.push([content, shown]); this.changed(); return }
     this.running = true; this.waiting = false; this.store.pending = null; this.stopped = false
     if (shown) this.log('user', shown); else this.changed()
+    content = this.keepEdits(content)
     let finish
     const finished = new Promise(r => { finish = r })
     const input = (async function * () {
@@ -214,6 +232,7 @@ export class Engine extends EventEmitter {
     } finally {
       finish()
       for (const p of [...this.permissions.values()]) p.done(false)
+      try { this.store.pptxSeen = this.deck.pptxTimes() } catch { /* 資料夾讀不到時沿用上次的紀錄 */ }
       this.running = false; this.waiting = false
       if (this.stopped) this.log('info', '已停止。')
       this.changed()
@@ -264,7 +283,7 @@ export function commentsMessage(target, comments) {
   const blocks = [{ type: 'text', text: `使用者審閱 ${target}，留下 ${comments.length} 則評語。座標是頁面寬高的百分比（左、上、寬、高）。` }]
   comments.forEach((c, n) => {
     blocks.push({ type: 'text', text: [`${n + 1}. ${c.page ? 'P' + c.page + ' ' : ''}${c.object}${c.objectId ? `（物件編號 ${c.objectId}）` : ''}`,
-      c.region ? `   範圍：${c.region.map(v => Math.round(v)).join(', ')}` : '', `   類型：${c.kind}`, `   評語：${c.text}`].filter(Boolean).join('\n') })
+      c.region ? `   範圍：${c.region.map(v => Math.round(v)).join(', ')}` : '', c.kind ? `   類型：${c.kind}` : '', `   評語：${c.text || '（沒有補充文字，請依類型判斷）'}`].filter(Boolean).join('\n') })
     const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(c.image || '')
     if (m && n < 12) blocks.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: m[1] } })
   })

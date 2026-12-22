@@ -36,6 +36,7 @@ label{display:grid;gap:4px;font-weight:600}label .dim,label input,label textarea
 .log .tool,.log .info{color:var(--dim);font-size:13px}.log .error{color:var(--red);border:1px solid var(--red);border-radius:8px;padding:10px 14px}
 .chat{display:flex;flex-direction:column;height:100%}.chat .scroll{flex:1;overflow:auto;padding-bottom:14px}
 .chat form{display:flex;gap:8px;max-width:860px;width:100%;margin:auto;align-items:end;flex:none}.chat textarea{min-height:46px}
+#more{width:auto;max-width:320px;min-height:38px}
 .asks{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-bottom:14px}.asks .card{align-content:start}.asks textarea{min-height:42px}
 .rev{display:grid;grid-template-columns:180px minmax(0,1fr) 310px;gap:18px;align-items:start}
 .pages{display:grid;gap:7px;max-height:calc(100vh - 170px);overflow:auto;padding:3px}

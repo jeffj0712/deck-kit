@@ -211,12 +211,15 @@ function drawReview() {
 function paintReview() {
   const ts = targets()
   if (!ts.length) { $('main').innerHTML = `<div class="card narrow">${S.deck.fileError ? `<p class="err">讀不到簡報資料夾：${esc(S.deck.fileError)}</p>` : '還沒有可以審閱的內容。故事線、ghost deck 或 pptx 產生後會出現在這裡。'}</div>`; return }
-  if (!ts.some(t => t[0] === R.target)) { R.target = ts[ts.length - 1][0]; R.page = 0; R.draft = null }
+  if (!ts.some(t => t[0] === R.target)) { R.target = S.deck.files.pptx?.[0]?.path || ts[ts.length - 1][0]; R.page = 0; R.draft = null }
   if (isDeck()) loadDeck()
   const p = review(), own = p && (p.pptx || p.stage) === R.target, note = own && p.note
   if (own) loadAns(p)
   const reply = own ? `<section class="asks" aria-label="回答 AI">${(p.questions || []).map((q, i) => questionCard(q, i)).join('')}<label class="card">${p.questions?.length ? '其他補充（選填）' : '回覆 AI（選填）'}<textarea id="reply" rows="1" placeholder="不屬於特定頁面的意見寫在這裡">${esc(ans.v._reply || '')}</textarea></label></section>` : ''
-  const pick = `<div class="row" style="margin-bottom:14px">${ts.map(t => `<button data-target="${esc(t[0])}" aria-pressed="${t[0] === R.target}">${esc(t[1])}</button>`).join('')}${isDeck() ? '<button data-a="openpptx" class="link">用 PowerPoint 開啟</button>' : ''}</div>${note ? `<details class="card" id="note" ${R.shut ? '' : 'open'} style="margin-bottom:14px"><summary>AI 的說明</summary><p class="pre">${esc(note)}</p></details>` : ''}${reply}`
+  // 只直接列出目前這一份 pptx，其餘收進選單
+  const files = S.deck.files.pptx, main = files.find(f => f.path === S.deck.pending?.pptx) || files.find(f => !/_AI初稿\.pptx$/i.test(f.path)) || files[0]
+  const isMore = t => /\.pptx$/i.test(t[0]) && t[0] !== main?.path, more = ts.filter(isMore), tabs = ts.filter(t => !isMore(t))
+  const pick = `<div class="row" style="margin-bottom:14px">${tabs.map(t => `<button data-target="${esc(t[0])}" aria-pressed="${t[0] === R.target}">${esc(t[1])}</button>`).join('')}${more.length ? `<select id="more" aria-label="其他 pptx"><option value="">其他 pptx（${more.length}）</option>${more.map(t => `<option value="${esc(t[0])}" ${t[0] === R.target ? 'selected' : ''}>${esc(t[1])}</option>`).join('')}</select>` : ''}${isDeck() ? '<button data-a="openpptx" class="link">用 PowerPoint 開啟</button>' : ''}${more.some(t => t[0] === R.target) ? '<button data-a="archive" class="link">收進「舊版」資料夾</button>' : ''}</div>${note ? `<details class="card" id="note" ${R.shut ? '' : 'open'} style="margin-bottom:14px"><summary>AI 的說明</summary><p class="pre">${esc(note)}</p></details>` : ''}${reply}`
   const side = '<aside class="grid"><div id="edit"></div><div class="grid" id="list"></div><div class="card grid" id="done"></div></aside>'
   if (R.target === 'storyline') {
     $('main').innerHTML = pick + `<div class="two" style="grid-template-columns:minmax(0,1fr) 310px;max-width:none"><div class="lines" id="lines">${S.deck.files.storyline.split(/\r?\n/).map((l, i) => l.trim() ? `<button data-line="${i}" class="${/^#/.test(l) ? 'h' : ''}">${esc(l.replace(/^#+\s*/, ''))}</button>` : '').join('')}</div>${side}</div>`
@@ -242,19 +245,19 @@ function marks() {
 }
 function drawEdit() {
   const d = R.draft; if (!$('edit')) return
-  $('edit').innerHTML = d ? `<div class="c on"><strong>${d.page ? 'P' + d.page + ' ' : ''}${esc(d.object)}</strong><div class="row">${KINDS.map(k => `<button data-kind="${k}" aria-pressed="${d.kind === k}">${k}</button>`).join('')}</div><textarea id="ct" aria-label="評語" placeholder="要怎麼改？">${esc(d.text)}</textarea><div class="row"><button class="go" data-a="keep">存成評語</button><button data-a="drop">取消</button></div></div>` : ''
+  $('edit').innerHTML = d ? `<div class="c on"><strong>${d.page ? 'P' + d.page + ' ' : ''}${esc(d.object)}</strong><div class="row">${KINDS.map(k => `<button data-kind="${k}" aria-pressed="${d.kind === k}">${k}</button>`).join('')}</div><textarea id="ct" aria-label="評語" placeholder="${d.kind ? '補充說明（選填）' : '選一個選項，或寫下要怎麼改'}">${esc(d.text)}</textarea><div class="row"><button class="go" data-a="keep">存成評語</button><button data-a="drop">取消</button></div></div>` : ''
   if (d) $('ct').focus()
 }
 function drawList() {
   if (!$('list')) return
   const l = cs(), a = answered(), p = S.deck.pending, run = S.deck.running, own = p?.type === 'review' && (p.pptx || p.stage) === R.target
-  $('list').innerHTML = l.map((c, i) => `<div class="c ${c.id === R.sel ? 'on' : ''}"><span class="dim">${i + 1}．${c.page ? 'P' + c.page + ' ' : ''}${esc(c.object)}，${esc(c.kind)}</span><p>${esc(c.text)}</p><div class="row"><button data-see="${c.id}">查看</button><button data-edit="${c.id}">修改</button><button data-rm="${c.id}">刪除</button></div></div>`).join('') || '<p class="dim">還沒有評語。</p>'
+  $('list').innerHTML = l.map((c, i) => `<div class="c ${c.id === R.sel ? 'on' : ''}"><span class="dim">${i + 1}．${c.page ? 'P' + c.page + ' ' : ''}${esc(c.object)}${c.kind ? '，' + esc(c.kind) : ''}</span>${c.text ? `<p>${esc(c.text)}</p>` : ''}<div class="row"><button data-see="${c.id}">查看</button><button data-edit="${c.id}">修改</button><button data-rm="${c.id}">刪除</button></div></div>`).join('') || '<p class="dim">還沒有評語。</p>'
   const un = R.target === 'storyline' ? 0 : slides().filter(s => !seen[R.target]?.has(s.page)).length
   const ghost = R.target === 'ghostdeck', ok = S.deck.files.approval === 'valid', label = ghost ? '核准 ghost deck' : own ? (a ? '同意，並送出回答' : '同意，繼續下一步') : ''
   const why = run ? 'AI 執行中。' : l.length ? '有評語還沒送出。' : ghost && a ? '有回答還沒送出。' : un ? `還有 ${un} 頁未看。` : ghost ? (S.deck.files.todo ? `有 ${S.deck.files.todo} 處「待補」，核准後會照樣標示。` : '核准後才會開始產生 pptx。') : a ? '只送出回答時，AI 會調整後再請你審一次。' : ''
   $('done').innerHTML = `<button class="go" data-a="submit" ${(l.length || a) && !R.draft ? '' : 'disabled'}>${l.length || a ? '送出' + [a?.n && ` ${a.n} 題回答`, a?.extra && '補充說明', l.length && ` ${l.length} 則評語`].filter(Boolean).join('、') : p?.questions?.length ? '沒有待送出的回答或評語' : '沒有待送出的評語'}</button>${label ? (ghost && ok ? '<strong>已核准</strong>' : `<button data-a="approve" ${run || l.length || un || R.draft || (ghost && a) ? 'disabled' : ''}>${label}</button><p class="dim">${why}</p>`) : ''}${ghost && S.deck.files.approval === 'stale' ? `<p class="err">核准後內容有變更，需要重新核准。</p><p class="pre dim">${esc(S.deck.files.changes)}</p>` : ''}`
 }
-function begin(d) { R.draft = { id: 0, kind: '改文字', text: '', ...d }; R.sel = 0; marks(); drawEdit(); drawList() }
+function begin(d) { R.draft = { id: 0, kind: '', text: '', ...d }; R.sel = 0; marks(); drawEdit(); drawList() }
 function hit(r) {
   let best = null, top = 0
   for (const x of slides()[R.page].shapes) {
@@ -304,13 +307,14 @@ $('main').onclick = async e => {
   else if (d.target) { R = { ...R, target: d.target, page: 0, draft: null, sel: 0 }; drawReview() }
   else if (d.line) begin({ line: +d.line, object: '故事線「' + b.textContent.trim().slice(0, 60) + '」' })
   else if (d.el) { if (moved) return; const s = slides()[R.page], x = s.shapes[d.el]; begin({ page: s.page, region: x.box, obj: 1, object: label(x), objectId: x.id }) }
-  else if (d.kind) { R.draft.kind = d.kind; drawEdit() }
+  else if (d.kind) { R.draft.kind = R.draft.kind === d.kind ? '' : d.kind; drawEdit() }
   else if (d.see || d.edit) {
     const c = cs().find(c => c.id === +(d.see || d.edit)); R.sel = c.id; R.draft = d.edit ? { ...c } : null
     if (c.page) R.page = Math.max(0, slides().findIndex(s => s.page === c.page)); drawReview()
   } else if (d.rm) { setCs(cs().filter(c => c.id !== +d.rm)); if (R.draft?.id === +d.rm) R.draft = null; drawReview() }
   else if (d.a) actions[d.a]?.(b)
 }
+$('main').addEventListener('change', e => { if (e.target.id === 'more' && e.target.value) { const t = e.target.value; e.target.blur(); R = { ...R, target: t, page: 0, draft: null, sel: 0 }; drawReview() } })
 $('main').addEventListener('input', e => { if (e.target.id === 'reply') { const p = review(); ans.v._reply = e.target.value; act('draft', { key: p.id, value: ans.v }); drawList(); return }
   const c = e.target.closest('[data-q]'); if (c) setAnswer(c, e.target.value.trim(), true) })
 const actions = {
@@ -328,9 +332,10 @@ const actions = {
   async ca() { if (await update('pickCa')) drawSettings() },
   async recheck() { env = null; $('env').innerHTML = '<p class="dim">檢查中</p>'; drawEnv() },
   async install(b) { b.disabled = true; b.textContent = '安裝中，約需幾分鐘'; const r = await act('envInstall'); if (r) env = r; drawEnv() },
+  archive: () => update('archive', R.target),
   openpptx: () => act('openFile', R.target),
   async keep() {
-    const d = R.draft; d.text = d.text.trim(); if (!d.text) { say('請先寫下評語'); return }
+    const d = R.draft; d.text = d.text.trim(); if (!d.text && !d.kind) { say('請選一個選項，或寫下評語'); return }
     if (d.region && isDeck()) d.image = await crop(slides()[R.page].image, d.region)
     const l = cs(); if (d.id) setCs(l.map(c => c.id === d.id ? d : c)); else { d.id = Math.max(0, ...l.map(c => c.id)) + 1; setCs([...l, d]) }
     R.sel = d.id; R.draft = null; drawReview()

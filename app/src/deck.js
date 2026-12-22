@@ -62,6 +62,24 @@ export class Deck {
     } finally { fs.rmSync(out, { recursive: true, force: true }) }
   }
 
+  /** 最上層 pptx 的修改時間，用來判斷使用者有沒有自己改過。 */
+  pptxTimes() {
+    const names = fs.readdirSync(this.dir).filter(n => /\.pptx$/i.test(n) && !/^(~\$|\.)/.test(n))
+    return Object.fromEntries(names.map(n => [n, fs.statSync(path.join(this.dir, n)).mtimeMs]))
+  }
+
+  /** 複製或移動到「舊版」資料夾，不覆蓋同名檔。回傳相對路徑。 */
+  toOld(rel, { move = false, tag = '' } = {}) {
+    const from = this.inside(rel), old = path.join(this.dir, '舊版')
+    if (!/\.pptx$/i.test(from)) throw new Error('只能處理 pptx')
+    fs.mkdirSync(old, { recursive: true }); this.inside('舊版')
+    const { name, ext } = path.parse(from)
+    let to, i = 1
+    do { to = path.join(old, name + tag + (i > 1 ? `-${i}` : '') + ext); i++ } while (fs.existsSync(to))
+    if (move) fs.renameSync(from, to); else fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL)
+    return `舊版/${path.basename(to)}`
+  }
+
   /** 使用者按下核准。走 deck-kit 關卡原本的核准程式，紀錄格式與 /approve-ghost 相同。 */
   async approve(sessionId) {
     const r = await this.python([path.join(this.scripts, 'gate.py')], {
