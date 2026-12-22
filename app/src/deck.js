@@ -68,15 +68,15 @@ export class Deck {
     return Object.fromEntries(names.map(n => [n, fs.statSync(path.join(this.dir, n)).mtimeMs]))
   }
 
-  /** 複製或移動到「舊版」資料夾，不覆蓋同名檔。回傳相對路徑。 */
-  toOld(rel, { move = false, tag = '' } = {}) {
+  /** 移到「舊版」資料夾，不覆蓋同名檔。 */
+  archive(rel) {
     const from = this.inside(rel), old = path.join(this.dir, '舊版')
     if (!/\.pptx$/i.test(from)) throw new Error('只能處理 pptx')
     fs.mkdirSync(old, { recursive: true }); this.inside('舊版')
     const { name, ext } = path.parse(from)
     let to, i = 1
-    do { to = path.join(old, name + tag + (i > 1 ? `-${i}` : '') + ext); i++ } while (fs.existsSync(to))
-    if (move) fs.renameSync(from, to); else fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL)
+    do { to = path.join(old, name + (i > 1 ? `-${i}` : '') + ext); i++ } while (fs.existsSync(to))
+    fs.renameSync(from, to)
     return `舊版/${path.basename(to)}`
   }
 

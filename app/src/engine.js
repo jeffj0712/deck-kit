@@ -6,6 +6,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { query, tool, createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
+import { Versions } from './versions.js'
 
 const GUIDE = `
 你在桌面應用「簡報審稿台」裡執行 deck-kit 簡報流程。使用者看到的是卡片與投影片畫面，不是終端機。以下規則優先於 deck-kit skill 裡的對應說明：
@@ -16,7 +17,7 @@ const GUIDE = `
 - 使用者以畫面上的「核准」按鈕核准 ghost deck，不需要輸入 /approve-ghost，也不要請使用者輸入。核准後你會收到通知。
 - 收到評語時，只修改被點名的頁面與物件。逐則說明處理結果，不同意或做不到的要說明原因。改完再次呼叫 request_review。
 - 目前工作目錄就是簡報資料夾，所有檔案都放在這裡。產生 pptx 時，把程式存成這個資料夾裡的 .py 檔，用 python-pptx 製作後再執行。
-- 整份簡報只用一個 pptx 檔名：樣板頁、量產、依評語修改都寫進同一個檔，直接覆寫，不要加版本號或另存新檔。流程規定的「_製作版」「_發布版」「_AI初稿」各保留一份，重做時覆寫。
+- 整份簡報只用一個 pptx 檔名：樣板頁、量產、依評語修改都寫進同一個檔，直接覆寫，不要加版本號、另存新檔或自行備份；應用每輪都會自動存版本，使用者可以還原。流程規定的「_製作版」「_發布版」「_AI初稿」各保留一份，重做時覆寫。
 - 訊息提到使用者手動改過 pptx 時，以目前的檔案為底修改，不要重新產生而蓋掉使用者的修改。
 - 評語只有類型、沒有文字時，依類型和圈選位置判斷怎麼改；要用到素材沒有的數字或事實時標「待補」，不要自行編寫。
 - 一般回覆保持簡短，用繁體中文與台灣商業用語。`
@@ -68,6 +69,7 @@ export class Engine extends EventEmitter {
     super()
     Object.assign(this, { deck, env, model, store, cliPath })
     store.log ||= []
+    this.versions = new Versions(deck)
     this.running = false
     this.permissions = new Map()
     this.autoRun = false
@@ -162,17 +164,19 @@ export class Engine extends EventEmitter {
 
   permit(id, ok, all) { this.permissions.get(id)?.done(ok, all) }
 
-  /** AI 會覆寫同一個 pptx。上一輪之後使用者若自己改過，先備份，再提醒 AI 以目前檔案為準。 */
+  /** AI 會覆寫同一個 pptx，所以每輪開始前先存版本。使用者自己改過或還原過時，提醒 AI 以目前檔案為準。 */
   keepEdits(content) {
-    const seen = this.store.pptxSeen
-    if (!seen) return content
+    const seen = this.store.pptxSeen || {}
     let edited = []
-    try { const now = this.deck.pptxTimes(); edited = Object.keys(now).filter(n => seen[n] && seen[n] !== now[n]) } catch { return content }
+    try {
+      const now = this.deck.pptxTimes()
+      edited = Object.keys(now).filter(n => seen[n] && seen[n] !== now[n])
+      const { saved, failed } = this.versions.saveAll(n => edited.includes(n) ? '你手動修改' : '原有檔案')
+      for (const [n, v] of saved) if (edited.includes(n)) this.log('info', `你改過 ${n}，已存成第 ${v} 版`)
+      if (failed.length) this.log('error', '無法存下版本：' + failed.join('；'))
+    } catch (e) { this.log('error', '無法存下版本：' + e.message) }
     if (!edited.length) return content
-    for (const n of edited) {
-      try { this.log('info', `你改過 ${n}，已備份到 ${this.deck.toOld(n, { tag: '_手動修改' })}`) } catch (e) { this.log('error', `無法備份你改過的 ${n}：${e.message}`) }
-    }
-    const text = `使用者在上一輪之後手動改過：${edited.join('、')}。請以目前的檔案為底修改，不要重新產生而蓋掉這些修改。`
+    const text = `使用者在上一輪之後手動改過或還原了：${edited.join('、')}。請以目前的檔案為底修改，不要重新產生而蓋掉這些內容。`
     return typeof content === 'string' ? `${content}\n\n${text}` : [...content, { type: 'text', text }]
   }
 
@@ -232,7 +236,11 @@ export class Engine extends EventEmitter {
     } finally {
       finish()
       for (const p of [...this.permissions.values()]) p.done(false)
-      try { this.store.pptxSeen = this.deck.pptxTimes() } catch { /* 資料夾讀不到時沿用上次的紀錄 */ }
+      try {
+        const { failed } = this.versions.saveAll(roundLabel(shown))
+        if (failed.length) this.log('error', '無法存下版本：' + failed.join('；'))
+        this.store.pptxSeen = this.deck.pptxTimes()
+      } catch { /* 資料夾讀不到時沿用上次的紀錄 */ }
       this.running = false; this.waiting = false
       if (this.stopped) this.log('info', '已停止。')
       this.changed()
@@ -242,6 +250,15 @@ export class Engine extends EventEmitter {
   }
 
   stop() { if (this.running) { this.stopped = true; this.queue = []; this.abort.abort() } }
+}
+
+/** 版本紀錄的說明：這一輪 AI 依據什麼修改。 */
+export function roundLabel(shown) {
+  const t = String(shown || ''), n = /送出 (\d+) 則評語/.exec(t)?.[1], by = []
+  if (/^同意|^核准/.test(t)) return 'AI：' + t.split('\n')[0]
+  if (/^使用者對這次審閱的回答|^已回答/.test(t)) by.push('你的回答')
+  if (n) by.push(`${n} 則評語`)
+  return by.length ? `依${by.join('、')}修改` : 'AI：' + (t.trim().split('\n')[0] || '修改').slice(0, 40)
 }
 
 function describe(b, dir) {

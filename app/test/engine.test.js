@@ -7,7 +7,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mock } from './mock-api.js'
 import { Deck } from '../src/deck.js'
-import { Engine, answersMessage, commentsMessage, isCheckScript, isRenderOutput, noteQuestions, reviewReply } from '../src/engine.js'
+import { Engine, answersMessage, commentsMessage, isCheckScript, isRenderOutput, noteQuestions, reviewReply, roundLabel } from '../src/engine.js'
 import { buildEnv } from '../src/connection.js'
 
 const app = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -136,13 +136,31 @@ test('使用者手動改過的 pptx 會先備份並提醒 AI；評語可以只�
   await engine.send('開始')
   fs.writeFileSync(f, '手改'); fs.utimesSync(f, new Date(), new Date(Date.now() + 5000))
   await engine.send(commentsMessage('a.pptx', [{ page: 1, object: '圖形', kind: '刪除', text: '' }]))
-  assert.equal(fs.readFileSync(path.join(dir, '舊版', 'a_手動修改.pptx'), 'utf8'), '手改')
   const sent = JSON.stringify(api.reqs.at(-1).body.messages.at(-1))
-  assert.match(sent, /手動改過：a\.pptx/); assert.match(sent, /類型：刪除/)
+  assert.match(sent, /手動改過或還原了：a\.pptx/); assert.match(sent, /類型：刪除/)
   await engine.send('繼續')
-  assert.equal(fs.readdirSync(path.join(dir, '舊版')).length, 1)
-  fs.writeFileSync(path.join(dir, '舊版', 'a.pptx'), '更早')
-  assert.equal(deck.toOld('a.pptx', { move: true }), '舊版/a-2.pptx')
-  assert.equal(fs.readFileSync(path.join(dir, '舊版', 'a.pptx'), 'utf8'), '更早')
-  assert.deepEqual((await deck.state()).pptx, [])
+  const l = engine.versions.list()['a.pptx']
+  assert.deepEqual(l.map(v => v.label), ['你手動修改', '原有檔案'])
+  assert.equal(fs.readFileSync(path.join(dir, l[0].path), 'utf8'), '手改')
+  assert.equal(deck.archive('a.pptx'), '舊版/a.pptx'); assert.deepEqual((await deck.state()).pptx, [])
+})
+
+test('版本紀錄：有變更才存、限制數量、保留同意過的版本、可以還原', async t => {
+  const { dir, engine } = await setup(t, []), v = engine.versions, f = path.join(dir, 'a.pptx')
+  const put = (s, n) => { fs.writeFileSync(f, s); fs.utimesSync(f, 1000 + n, 1000 + n) }
+  put('1', 1); v.saveAll('AI'); v.saveAll('AI'); put('1', 2); v.saveAll('AI')
+  assert.equal(v.list()['a.pptx'].length, 1)
+  v.keep('a.pptx', '已同意樣板頁')
+  for (let i = 2; i <= 14; i++) { put(String(i), i + 5); v.saveAll('AI') }
+  let l = v.list()['a.pptx']
+  assert.deepEqual(l.map(x => x.n), [14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 1])
+  assert.equal(fs.readdirSync(path.join(dir, '.deck', 'versions')).length, 12)
+  put('未存', 50); v.restore('a.pptx', 1)
+  assert.equal(fs.readFileSync(f, 'utf8'), '1'); fs.appendFileSync(f, 'x') // 工作檔仍可寫入
+  l = v.list()['a.pptx']
+  assert.deepEqual(l.slice(0, 2).map(x => [x.n, x.label]), [[16, '還原自第 1 版'], [15, '還原前的內容']])
+  assert.equal(fs.readFileSync(path.join(dir, l[1].path), 'utf8'), '未存')
+  assert.throws(() => v.restore('a.pptx', 3), /找不到/)
+  assert.equal(roundLabel('使用者對這次審閱的回答：\n1. 甲\n\n送出 2 則評語（a.pptx）\n1. P1'), '依你的回答、2 則評語修改')
+  assert.equal(roundLabel('同意樣板頁\n\n使用者對這次審閱的回答：'), 'AI：同意樣板頁'); assert.equal(roundLabel(), 'AI：修改')
 })

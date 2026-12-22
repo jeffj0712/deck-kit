@@ -77,7 +77,7 @@ function snapshot() {
   if (cur) {
     const { engine, store } = cur
     s.deck = {
-      dir: cur.dir, name: path.basename(cur.dir), files: cur.files, fileError: cur.fileError, running: engine.running, queued: engine.queue.length,
+      dir: cur.dir, name: path.basename(cur.dir), files: cur.files, versions: engine.versions.list(), fileError: cur.fileError, running: engine.running, queued: engine.queue.length,
       log: store.log, pending: store.pending, drafts: store.drafts || {}, cost: store.cost || 0, started: !!store.sessionId || store.log.length > 0,
       permissions: [...engine.permissions.values()].map(({ done, ...p }) => p),
     }
@@ -228,6 +228,8 @@ const handlers = {
       const label = { storyline: '故事線', template: '樣板頁', final: '完稿' }[target]
       if (!label) throw new Error('不能核准這個項目')
       if (review) dropDraft(c, review.id)
+      const file = c.store.pending?.pptx
+      if (file && path.dirname(c.deck.inside(file)) === c.deck.inside('.')) c.engine.versions.keep(path.basename(file), `已同意${label}`)
       c.engine.send(`使用者已審閱並同意${label}，請繼續下一步。` + (text ? `請把以下回答套用到後續內容。\n\n${text}` : ''), `同意${label}` + (text ? '\n\n' + text : ''))
     }
     await refresh(); return snapshot()
@@ -240,7 +242,15 @@ const handlers = {
     if (c.engine.running) throw new Error('AI 執行中，請先停止再整理檔案。')
     if (c.store.pending?.pptx && c.deck.inside(c.store.pending.pptx) === c.deck.inside(str(rel, 1000))) throw new Error('這份正在等你審閱，不能收起來。')
     if (c.store.drafts?.['c:' + rel]?.length) throw new Error('這份還有評語沒送出，請先送出或刪除。')
-    c.deck.toOld(rel, { move: true })
+    c.deck.archive(rel)
+    await refresh(); return snapshot()
+  },
+  async restore({ name, n }) {
+    const c = need()
+    if (c.engine.running) throw new Error('AI 執行中，請先停止再還原。')
+    if (c.store.drafts?.['c:' + str(name, 1000)]?.length) throw new Error('目前版本還有評語沒送出，請先送出或刪除。')
+    c.engine.versions.restore(name, n)
+    c.engine.log('info', `已把 ${name} 還原成第 ${n} 版的內容`)
     await refresh(); return snapshot()
   },
   async openFile(rel) {
