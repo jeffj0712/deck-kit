@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 export const KEEP = 10 // 每個檔案保留最近幾版；使用者同意過的版本另外保留
 
 export class Versions {
-  constructor(deck) { this.deck = deck; this.dir = path.join(deck.dir, '.deck', 'versions') }
+  constructor(deck) { this.deck = deck; this.dir = path.join(deck.dir, '.deck', 'versions'); this.pinned = new Set() } // pinned：這一輪還要用到的版本，先不清掉
 
   read() { try { return JSON.parse(fs.readFileSync(path.join(this.dir, 'index.json'), 'utf8')) } catch { return {} } }
   write(index) {
@@ -19,23 +19,27 @@ export class Versions {
     return Object.fromEntries(Object.entries(this.read()).map(([name, l]) => [name, l.map(({ n, file, at, label, kept, mtime, notes }) => ({ n, path: `.deck/versions/${file}`, at, label, kept, mtime, notes })).reverse()]))
   }
 
-  /** 內容和最新一版相同就不重複存。回傳新版本，沒有存則回傳 null。 */
-  save(name, label, notes) {
+  /** replace：最新一版是這個編號時，用新的內容取代它。
+   *  內容和最新一版相同就不重複存。回傳新版本，沒有存則回傳 null。 */
+  save(name, label, notes, replace) {
     const src = this.deck.inside(name), mtime = fs.statSync(src).mtimeMs
     const index = this.read(), list = Object.hasOwn(index, name) ? index[name] : [], last = list.at(-1)
     if (last?.mtime === mtime) return null
     const data = fs.readFileSync(src), hash = createHash('sha256').update(data).digest('hex')
     if (last?.hash === hash) { last.mtime = mtime; this.write(index); return null }
-    return this.add(name, data, hash, mtime, label, notes)
+    if (replace && last?.n === replace && !last.kept) { index[name] = list.slice(0, -1); this.write(index); this.remove(last.file) } // 同一輪連續存檔，只留最後一份
+    else replace = 0
+    return this.add(name, data, hash, mtime, label, notes, replace)
   }
-  add(name, data, hash, mtime, label, notes) {
+  pin(name, n) { this.pinned.add(`${name}\n${n}`) }
+  add(name, data, hash, mtime, label, notes, as) {
     const index = this.read(), list = Object.hasOwn(index, name) ? index[name] : [], last = list.at(-1)
     fs.mkdirSync(this.dir, { recursive: true }); this.deck.inside(path.join('.deck', 'versions'))
-    const n = (last?.n || 0) + 1, { name: stem, ext } = path.parse(name), file = `${stem}_第${n}版${ext}`, to = path.join(this.dir, file)
+    const n = as || (last?.n || 0) + 1, { name: stem, ext } = path.parse(name), file = `${stem}_第${n}版${ext}`, to = path.join(this.dir, file)
     fs.rmSync(to, { force: true })
     fs.writeFileSync(to, data, { mode: 0o444 }) // 唯讀，避免用 PowerPoint 開啟時改到紀錄
     const v = { n, file, at: Date.now(), label, hash, mtime, ...(notes?.length ? { notes } : {}) }
-    const all = [...list, v], old = all.filter(x => !x.kept).slice(0, -KEEP).filter(x => x !== v)
+    const all = [...list, v], old = all.filter(x => !x.kept).slice(0, -KEEP).filter(x => x !== v && !this.pinned.has(`${name}\n${x.n}`))
     index[name] = all.filter(x => !old.includes(x)); this.write(index)
     for (const x of old) this.remove(x.file)
     return v

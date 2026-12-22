@@ -2,7 +2,7 @@
 /** 依內容配對兩份投影片，不看頁碼：插頁、刪頁或移頁之後，仍對得到同一頁。 */
 const pages = (() => {
   /** 配對需要的內容。sig 是整頁內容的指紋。 */
-  const note = sl => sl.map(s => ({ sig: s.sig, page: s.page, title: s.title, text: s.shapes.map(x => x.text || '').join(' ').slice(0, 300) }))
+  const note = sl => sl.map(s => ({ sig: s.sig, page: s.page, n: s.nsig, title: s.title, text: s.shapes.map(x => x.text || '').join(' ').slice(0, 300) }))
   const grams = t => { const s = String(t || '').replace(/\s+/g, ''), m = new Map(); for (let i = 0; i < s.length - 1; i++) { const g = s.slice(i, i + 2); m.set(g, (m.get(g) || 0) + 1) } return { m, n: Math.max(0, s.length - 1) } }
   const like = (a, b) => { if (!a.n && !b.n) return 1; let hit = 0; for (const [g, k] of a.m) hit += Math.min(k, b.m.get(g) || 0); return 2 * hit / (a.n + b.n || 1) }
   /** 最長遞增子序列以外的，就是真的被搬動的頁；只是頁碼順延的不算。 */

@@ -34,6 +34,8 @@ export class Sources {
     for (const n of open) if (old[n]) s.sources[n] = old[n]
     for (const [n, v] of Object.entries(now)) if (!open.has(n) && (n in old || !known.has(n))) { if (old[n] !== v || !this.saved(n)) this.save(n); s.sources[n] = v }
   }
+  /** 使用者用應用加入的檔案。AI 執行期間加入時，也不會被當成 AI 產生的。 */
+  add(rel) { const s = fs.statSync(this.full(rel)); if (!s.isFile() || FLOW.test(rel)) return; this.save(rel); (this.store.sources ||= {})[rel] = `${s.mtimeMs}:${s.size}` }
   saved(rel) { return this.versioned(rel) || fs.existsSync(this.backup(rel)) || fs.statSync(this.full(rel)).size > MAX }
   /** 第一層的 pptx 已經有版本紀錄，不重複備份。 */
   versioned(rel) { return /\.pptx$/i.test(rel) && !rel.includes('/') }

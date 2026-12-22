@@ -400,6 +400,27 @@ test('AI 連續改兩次同一份 pptx 不會誤報', { timeout: 90000 }, async 
   await engine.send('改'); assert.deepEqual(engine.store.alerts || [], []); assert.equal(engine.versions.read()['a.pptx'].length, 2)
 })
 
+test('AI 在同一輪用兩個指令先後改寫，不當成使用者的修改；剛由 PowerPoint 存檔的仍會提醒', { timeout: 90000 }, async t => {
+  const put = (f, w, more = '') => `python3 -c "import datetime;from pptx import Presentation as P;p=P('a.pptx');p.slides[1].shapes[1].text_frame.text='${w}';${more}p.save('${f}')"`
+  const { engine } = await approved(t, [[use('Bash', { command: put('a.pptx', '第一次草稿') })], [use('Bash', { command: put('a.pptx', '第二次定稿') })], [say('好了')],
+    [use('Bash', { command: put('a.pptx', '主管存的', 'p.core_properties.modified=datetime.datetime.utcnow();') })], [use('Bash', { command: put('a.pptx', '又被改掉') })], [say('好了')]])
+  engine.on('change', () => { for (const p of engine.permissions.values()) queueMicrotask(() => p.done(true)) })
+  await engine.send('改'); assert.deepEqual(engine.store.alerts || [], []); assert.equal(engine.versions.read()['a.pptx'].length, 2)
+  await engine.send('再改'); assert.equal(engine.store.alerts[0]?.texts[0].text, '主管存的')
+})
+
+test('同一輪連續手動存檔只留最後一份，不會擠掉舊版本', { timeout: 90000 }, async t => {
+  const { dir, engine } = await approved(t, [[use('Bash', { command: 'python3 gen.py' })], [use('Bash', { command: 'python3 gen.py' })], [say('好了')]])
+  fs.writeFileSync(path.join(dir, 'gen.py'), SLIDES([['一', '重做']]) + "p.save('a.pptx')")
+  engine.versions.save('a.pptx', '原有檔案'); const save = i => py(dir, `from pptx import Presentation as P\np=P('a.pptx');p.slides[1].shapes[1].text_frame.text='存檔${i}';p.save('a.pptx')`)
+  for (let i = 0; i < 9; i++) { save('舊' + i); engine.versions.save('a.pptx', '舊' + i) }
+  const before = engine.versions.read()['a.pptx'].map(v => v.n); const met = new Set()
+  engine.on('change', () => { for (const p of engine.permissions.values()) if (!met.has(p.id)) { met.add(p.id); queueMicrotask(() => { if (met.size === 1) for (let i = 0; i < 6; i++) { save(i); engine.scan() } p.done(true) }) } })
+  await engine.send('改')
+  const v = engine.versions.read()['a.pptx']; assert.equal(v.filter(x => x.label === '你在 AI 執行期間的修改').length, 1); assert.ok(v.some(x => x.n === before.at(-1))); assert.ok(v.length <= 11)
+  assert.equal(engine.store.alerts[0].texts.at(-1).text, '存檔5'); assert.equal(engine.store.log.some(l => /無法檢查/.test(l.text)), false)
+})
+
 test('等待同意期間手動改了 pptx，指令先不執行，請 AI 以目前的檔案為底', { timeout: 90000 }, async t => {
   const { dir, api, engine } = await approved(t, [[use('Bash', { command: 'python3 gen.py' })], [say('重新確認')]])
   fs.writeFileSync(path.join(dir, 'gen.py'), SLIDES([['一', '重做']]) + "p.save('a.pptx')")

@@ -24,6 +24,24 @@ export function run(cmd, args, { env, cwd, input, timeout = 120000 } = {}) {
   })
 }
 
+/** 把一行分成固定的開頭與可以修改的文字。field：開頭包含「- 標題：」這類欄位名稱。 */
+export function splitLine(line, field) {
+  const m = (field ? /^(\s*[-*]\s*[^：:]+[：:]\s*)(.*?)(\s*)$/ : /^(\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.、)]\s*|>\s*)?)(.*?)(\s*)$/).exec(line)
+  return m && m[2] ? { head: m[1], text: m[2], tail: m[3] } : null
+}
+/** ghost deck 某頁的標題（point 為 0）或第幾個支撐點在哪一行。規則和 plugin 的 ghostdeck.py 相同。 */
+function ghostLine(lines, page, point) {
+  let on = false, field = '', n = 0
+  for (const [i, l] of lines.entries()) {
+    const h = /^##\s*P\s*(\d+)\b/.exec(l); if (h) { on = +h[1] === page; field = ''; continue }
+    if (!on || !l.trim()) continue
+    const f = /^(\s*)[-*]\s*([^：:]+)[：:]/.exec(l), name = f?.[2].trim()
+    if (f && (/^(故事線節點|標題|支撐點|圖表|資料來源|附錄頁|版型)$/.test(name) || (!f[1] && /^(代號|備註|講者備註)$/.test(name)))) { field = name; if (!point && field === '標題') return i; continue }
+    if (field === '支撐點' && /^\s+(?:\d+[.、)]|[-*])\s*/.test(l) && ++n === point) return i
+  }
+  return -1
+}
+
 export class Deck {
   /** store.approval：{ record, snapshot }，使用者在應用裡的核准。存在應用資料夾，不採信簡報資料夾裡的紀錄。 */
   constructor({ dir, pluginDir, pyDir, env, tmpDir, store = {} }) {
@@ -72,6 +90,11 @@ export class Deck {
   scan(rel) { return this.json('deliver.py', ['scan', this.inside(rel)]) }
   /** 由完稿產生製作版到 to，並比對現有的那一份。 */
   make(rel, to, old) { return this.json('deliver.py', ['make', this.inside(rel), to, ...(old ? [this.inside(old)] : [])]) }
+  /** 把 docx、xlsx 或 pptx 轉成文字，寫到 to。 */
+  async extract(src, to) {
+    const r = await this.python([path.join(this.pyDir, 'extract.py'), this.scripts, src, to], { timeout: 180000 })
+    if (r.code !== 0) throw new Error(/BadZipFile|PackageNotFoundError/.test(r.err) ? '檔案已損壞、有密碼保護，或格式不正確。' : r.err.trim().split('\n').pop() || '無法讀取')
+  }
   slideTexts(files) { return this.json('deliver.py', ['texts', ...files]) }
 
   /** 最上層 pptx 的修改時間，用來判斷使用者有沒有自己改過。 */
@@ -91,6 +114,25 @@ export class Deck {
   async text(rel) {
     const full = this.inside(rel); if (!/\.md$/i.test(full)) throw new Error('不支援的檔案')
     return /ghostdeck/.test(path.basename(full)) ? { pages: (await this.json('deck_state.py', [this.dir, full])).pages } : { text: fs.readFileSync(full, 'utf8') }
+  }
+
+  /**
+   * 直接改故事線的一行，或 ghost deck 某頁的標題或支撐點。只換文字，前面的編號與欄位名稱不動。
+   * at：{ line } 或 { page, point }，point 是第幾個支撐點，0 代表標題。old 是使用者看到的原文，和檔案不同就不寫入。
+   */
+  async editText(target, at, old, text) {
+    const name = { storyline: 'storyline.md', ghostdeck: 'ghostdeck.md' }[target]; if (!name) throw new Error('只能直接修改故事線與 ghost deck。')
+    text = text.replace(/\s+/g, ' ').trim(); if (!text) throw new Error('內容不能空白。要刪除這一句，請寫評語。')
+    const file = this.inside(name), before = fs.readFileSync(file, 'utf8'), lines = before.split('\n'), changed = () => new Error('檔案剛才有變更，請看過目前的內容再改。')
+    const i = target === 'storyline' ? at.line : ghostLine(lines, at.page, at.point), p = splitLine(lines[i] ?? '', target === 'ghostdeck' && !at.point)
+    if (!p || p.text !== old) throw changed()
+    lines[i] = p.head + text + p.tail
+    fs.writeFileSync(file, lines.join('\n'))
+    if (target === 'storyline') return name
+    // 改完再解析一次：文字若剛好像欄位名稱，會破壞這一頁的格式
+    const s = await this.state().catch(() => null), raw = s?.pages.find(x => x.page === at.page)?.raw
+    if (!raw || (at.point ? raw.points[at.point - 1] : raw.title) !== text) { fs.writeFileSync(file, before); throw new Error('這段文字會破壞 ghost deck 的格式，沒有存檔。請換一種寫法。') }
+    return name
   }
 
   /** 移到「舊版」資料夾，不覆蓋同名檔。 */

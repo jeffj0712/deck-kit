@@ -10,15 +10,19 @@ import { Versions } from './versions.js'
 import { reaches, scriptsIn } from './command.js'
 import { Sources } from './sources.js'
 import { Edits } from './edits.js'
+import { Reading } from './reading.js'
 
 const GUIDE = `
 你在桌面應用「簡報審稿台」裡執行 deck-kit 簡報流程。使用者看到的是卡片與投影片畫面，不是終端機。以下規則優先於 deck-kit skill 裡的對應說明：
 
 - 需要使用者回答時，一律呼叫 mcp__deck__ask_questions，一次把這個階段的問題問完。不要把問題寫在一般回覆裡。使用者過去的回答都存在 .deck/qa.json，問之前先確認沒有問過。每題附上素材依據（basis）與 2 到 4 個具體的建議答案；沒有合理選項的題目可以不附。
-- 需要使用者審閱時，呼叫 mcp__deck__request_review。故事線寫完用 stage "storyline"；ghost deck 通過 check_ghostdeck.py 後用 "ghostdeck"；樣板頁用 "template"；完稿用 "final"。後兩者要給 pptx 的相對路徑。審閱時要使用者確認或選擇的事，逐題放進 questions 並附建議答案，不要寫在 note 裡；note 只放說明。
+- 需要使用者審閱時，呼叫 mcp__deck__request_review。故事線寫完用 stage "storyline"；ghost deck 通過 check_ghostdeck.py 後用 "ghostdeck"；樣板頁用 "template"；完稿用 "final"。後兩者要給 pptx 的相對路徑。審閱時要使用者確認或選擇的事，逐題放進 questions 並附建議答案，不要寫在 note 裡；note 只放說明。建議答案中有一個和目前檔案內容相同時，把它填進 current，使用者選它就能和核准一起送出。
 - 呼叫這兩個工具後，立刻結束這一輪，不要再做其他事。使用者的答案或評語會以下一則訊息送來。
 - 使用者以畫面上的「核准」按鈕核准 ghost deck，不需要輸入 /approve-ghost，也不要請使用者輸入。核准後你會收到通知。
-- 收到評語時，只修改被點名的頁面與物件。逐則說明處理結果，不同意或做不到的要說明原因。改完再次呼叫 request_review。
+- 收到評語時，只修改被點名的頁面與物件。改完再次呼叫 request_review，並在 results 逐則回報處理結果：id 填評語前的代號（例如 C3），一則都不能漏。只有真的改了檔案才能填「已修改」；不同意或做不到的填「沒有修改」並寫原因。內容改到別頁時，page 填現在的頁碼。
+- 使用者直接改過的句子，以使用者的文字為準，不要改回來。與其他頁面不一致時，調整其他頁面或提出問題。
+- Word、Excel 與舊 pptx 素材，應用會轉成文字放在 .deck/素材文字/。請直接讀那裡的檔案，不要自行寫程式擷取。要看舊 pptx 的版面時，執行 render_deck.py，再讀它產生的縮圖。
+- 執行需要同意的指令時，description 用一句使用者看得懂的中文說明目的，例如「製作第 1 到 2 頁樣板頁」，不要寫程式術語。
 - 目前工作目錄就是簡報資料夾，所有檔案都放在這裡。產生 pptx 時，把程式存成這個資料夾裡的 .py 檔，用 python-pptx 製作後再執行。
 - 整份簡報只用一個 pptx 檔名：樣板頁、量產、依評語修改都寫進同一個檔，直接覆寫，不要加版本號、另存新檔或自行備份；應用每輪都會自動存版本，使用者可以還原。使用者同意完稿後，「_製作版」與「_AI初稿」由應用產生，不要執行 finalize_deck.py --edition 製作版，也不要自己另存；「_發布版」照流程輸出，重做時覆寫。
 - 使用者對「_製作版」寫評語或手動改過它時，先把這些修改帶回原本的工作檔，再改工作檔並重新送審，不要直接改製作版。
@@ -34,6 +38,14 @@ const QUESTIONS = z.array(z.object({
   options: z.array(z.string()).max(5).optional().describe('建議答案'),
   multi: z.boolean().optional().describe('可以複選'),
   required: z.boolean().optional(),
+  current: z.string().optional().describe('建議答案中，和目前檔案內容相同的那一個，文字要和 options 裡的完全一樣。使用者選它代表不用修改'),
+}))
+
+const RESULTS = z.array(z.object({
+  id: z.string().describe('評語的代號，例如 C3'),
+  status: z.enum(['已修改', '部分修改', '沒有修改', '需要使用者決定']),
+  note: z.string().optional().describe('改了什麼。沒有修改或只改一部分時寫原因'),
+  page: z.number().int().optional().describe('這則評語的內容現在在第幾頁'),
 }))
 
 /** 流程階段。store.step：0 開工提問，1 到 4 對應這裡，5 完成。 */
@@ -71,13 +83,18 @@ export function isRenderOutput(p, tmp = os.tmpdir()) {
 }
 
 /** deck-kit 自己的檢查腳本，只讀不改，不必每次詢問。含任何 shell 特殊字元就照常詢問。 */
-export function isCheckScript(cmd, pluginDir) {
+export function isCheckScript(cmd, pluginDir, deckDir) {
   if (/[;&|<>`$\n\r\\]/.test(cmd)) return false
   const parts = cmd.match(/"[^"]*"|'[^']*'|\S+/g)?.map(s => s.replace(/^(["'])(.*)\1$/, '$2')) || []
   if (parts.some(p => p.startsWith('--o'))) return false // --out 會寫檔
   const dir = path.join(pluginDir, 'scripts')
-  return parts[0] === 'sh' && parts[1] === path.join(dir, 'py.sh') && path.dirname(parts[2] || '') === dir
-    && (/^(check_ghostdeck|check_deck|check_overflow|approval_diff|diff_deck)\.py$/.test(path.basename(parts[2]))
+  if (parts[0] !== 'sh' || parts[1] !== path.join(dir, 'py.sh') || path.dirname(parts[2] || '') !== dir) return false
+  // 產生縮圖與匯出文字：只寫到系統暫存資料夾。限定簡報資料夾裡的 pptx
+  if (/^(render_deck|export_deck)\.py$/.test(path.basename(parts[2]))) {
+    const f = deckDir && /\.pptx$/i.test(parts[3] || '') && path.resolve(deckDir, parts[3]), rest = parts.slice(4).join(' ')
+    return !!f && within(f, deckDir) && fs.existsSync(f) && /^(--dpi \d{2,3}|--no-images)?$/.test(rest)
+  }
+  return (/^(check_ghostdeck|check_deck|check_overflow|approval_diff|diff_deck)\.py$/.test(path.basename(parts[2]))
       || (path.basename(parts[2]) === 'gate.py' && parts[3] === '--selftest' && parts.length === 4))
 }
 
@@ -97,7 +114,9 @@ export class Engine extends EventEmitter {
     this.autoRun = false
     this.commands = new Set() // 執行中的指令
     this.asking = new Set() // 其中還在等使用者同意的
+    this.readonly = new Set() // 其中只讀不寫的檢查
     this.edits = new Edits(deck, this.versions)
+    this.reading = new Reading(deck, store)
     this.queue = []
   }
 
@@ -123,6 +142,17 @@ export class Engine extends EventEmitter {
     this.changed()
   }
 
+  /** 記下每則評語的處理結果，顯示在送出的評語旁邊。沒有回報的由畫面標示。 */
+  report(results) {
+    const by = new Map(results.map(r => [r.id.trim().toUpperCase(), r]))
+    for (const [k, l] of Object.entries(this.store.drafts || {})) {
+      if (!k.startsWith('l:') || !l?.list?.some(c => c.code)) continue // 舊版送出的評語沒有代號
+      l.done = true
+      for (const c of l.list) { const r = by.get(c.code); if (r) c.result = { status: r.status, note: r.note || '', page: r.page } }
+    }
+    if (by.size) this.emit('results', by)
+  }
+
   tools() {
     const wait = text => ({ content: [{ type: 'text', text: text + '請立刻結束這一輪，等使用者的下一則訊息。' }] })
     return createSdkMcpServer({
@@ -144,6 +174,7 @@ export class Engine extends EventEmitter {
           pptx: z.string().optional().describe('template 與 final 必填：pptx 的相對路徑'),
           note: z.string().optional().describe('給使用者的說明：待補清單、移到附錄的頁面、你自己找到的疑慮。不要在這裡提問'),
           questions: QUESTIONS.max(12).optional().describe('要使用者在審閱時一併回答的問題，會逐題顯示輸入欄'),
+          results: RESULTS.optional().describe('收到評語後再次送審時必填：每一則評語的處理結果'),
         }, async a => {
           if (this.waiting) return wait('已有一項內容在等使用者處理。')
           try {
@@ -156,10 +187,11 @@ export class Engine extends EventEmitter {
               if (a.stage === 'ghostdeck' && !s.pages.length) throw new Error('ghostdeck.md 沒有可以讀取的頁面，請檢查格式')
             }
           } catch (e) { return { isError: true, content: [{ type: 'text', text: e.message }] } }
-          const questions = a.questions?.length ? a.questions : noteQuestions(a.note)
+          const { results, ...rest } = a, questions = a.questions?.length ? a.questions.map(q => (q.current && !q.options?.includes(q.current) ? { ...q, current: undefined } : q)) : noteQuestions(a.note)
           if (new Set(questions.map(q => q.id)).size !== questions.length) return { isError: true, content: [{ type: 'text', text: '題目的 id 不能重複' }] }
           this.waiting = true
-          this.setPending({ type: 'review', ...a, questions })
+          this.report(results || [])
+          this.setPending({ type: 'review', ...rest, questions })
           return wait('內容已顯示給使用者。')
         }),
       ],
@@ -175,10 +207,10 @@ export class Engine extends EventEmitter {
       if (r.deny) { this.mark(input.tool_use_id, '關卡擋下，未執行'); return deny(r.deny) }
       if (/^(Bash|PowerShell)$/.test(input.tool_name)) {
         this.scan()
-        const why = !isCheckScript(String(input.tool_input?.command || ''), this.deck.pluginDir) && this.handEdited()
+        const check = this.isCheck(input.tool_input?.command), why = !check && this.handEdited()
         if (why) { this.mark(input.tool_use_id, '你剛改過檔案，未執行'); return deny(why) }
         if (!this.commands.size) this.watch()
-        this.commands.add(input.tool_use_id)
+        this.commands.add(input.tool_use_id); if (check) this.readonly.add(input.tool_use_id)
         const c = String(input.tool_input?.command || '')
         if (input.tool_input?.run_in_background || /(^|[^&>])&(?![&>\d])|\b(nohup|setsid|disown)\b/.test(c)) this.background = true
       }
@@ -187,13 +219,15 @@ export class Engine extends EventEmitter {
   }
 
   /** 記下 pptx 的變動。指令只在同意後才算執行中。 */
-  scan() { this.edits.scan(this.background || [...this.commands].some(id => !this.asking.has(id))) }
+  scan() { this.edits.scan(this.background ? 'background' : [...this.commands].find(id => !this.asking.has(id) && !this.readonly.has(id))) }
   /** 使用者在這一輪手動改過 pptx 時，要告訴 AI 的話；每次修改只說一次。 */
   handEdited() {
     const l = this.edits.news(); if (!l.length) return ''
     this.log('info', `你在 AI 執行期間改過 ${l.join('、')}，已存成一版，並請 AI 以目前的檔案為底。`)
     return `使用者剛才手動改過 ${l.join('、')}，這個指令還沒有執行。請以目前的檔案為底，只改需要改的地方，不要整份重新產生。確認腳本會讀取目前的檔案後，再重新執行。`
   }
+
+  isCheck(cmd) { return isCheckScript(String(cmd || ''), this.deck.pluginDir, this.deck.dir) }
 
   async canUse(name, input, { signal, toolUseID }) {
     const allow = { behavior: 'allow', updatedInput: input }
@@ -206,7 +240,7 @@ export class Engine extends EventEmitter {
     if (!source && WRITE_TOOLS.has(name) && p && within(path.resolve(this.deck.dir, p), this.deck.dir)
       && !path.relative(real(this.deck.dir), real(path.resolve(this.deck.dir, p))).split(path.sep).includes('.claude')) return allow
     const shell = name === 'Bash' || name === 'PowerShell', cmd = String(input.command || '')
-    if (shell && isCheckScript(cmd, this.deck.pluginDir)) { this.mark(toolUseID, '唯讀檢查，不需同意'); return allow }
+    if (shell && this.isCheck(cmd)) { this.mark(toolUseID, '唯讀檢查，不需同意'); return allow }
     const look = () => (shell ? scriptsIn(cmd, this.deck.dir, this.deck.pluginDir) : [])
     const scripts = look(), out = shell ? reaches(cmd, scripts, this.deck.dir, [this.deck.pluginDir, ...(this.toolDirs || [])]) : { paths: [], net: '' }
     if (shell && this.autoRun && !out.paths.length && !out.net) { this.mark(toolUseID, '自動同意'); return allow }
@@ -228,7 +262,8 @@ export class Engine extends EventEmitter {
       }
       const detail = shell ? cmd : p ? [p, input.content ?? input.new_string].filter(Boolean).join('\n\n') : JSON.stringify(input, null, 1)
       if (shell) this.asking.add(toolUseID)
-      this.permissions.set(id, { id, tool: name, shell, detail, scripts, source, outside: far ? [far] : out.paths, net: out.net, auto: shell && this.autoRun, why: input.description || '', done })
+      const all = [cmd, ...scripts.map(s => s.text)].join('\n'), makes = shell && /pptx/i.test(all) && /\.save\(|finalize_deck/.test(all)
+      this.permissions.set(id, { id, tool: name, shell, makes, file: p ? path.basename(p) : '', detail, scripts, source, outside: far ? [far] : out.paths, net: out.net, auto: shell && this.autoRun, why: input.description || '', done })
       signal?.addEventListener('abort', () => done(false))
       this.emit('change')
     })
@@ -247,9 +282,10 @@ export class Engine extends EventEmitter {
       for (const [n, v] of saved) if (edited.includes(n)) this.log('info', `你改過 ${n}，已存成第 ${v} 版`)
       if (failed.length) this.log('error', '無法存下版本：' + failed.join('；'))
     } catch (e) { this.log('error', '無法存下版本：' + e.message) }
-    if (!edited.length) return content
-    const text = (edited.some(n => /_製作版\.pptx$/i.test(n)) ? '使用者改過製作版。請先把其中的修改帶回工作檔，再處理以下內容。' : '') + `使用者在上一輪之後手動改過或還原了：${edited.join('、')}。請以目前的檔案為底修改，不要重新產生而蓋掉這些內容。`
-    return typeof content === 'string' ? `${content}\n\n${text}` : [...content, { type: 'text', text }]
+    const direct = this.store.direct || [], all = [direct.length && `使用者在審稿畫面直接改了這些句子，請以改過的文字為準：\n${direct.map(d => `- ${d.where}：「${d.old}」改成「${d.text}」`).join('\n')}`]
+    edited = edited.filter(n => !direct.some(d => d.file === n))
+    if (edited.length) all.push((edited.some(n => /_製作版\.pptx$/i.test(n)) ? '使用者改過製作版。請先把其中的修改帶回工作檔，再處理以下內容。' : '') + `使用者在上一輪之後手動改過或還原了：${edited.join('、')}。請以目前的檔案為底修改，不要重新產生而蓋掉這些內容。`)
+    return addText(content, all.filter(Boolean).join('\n\n'))
   }
 
   /**
@@ -271,6 +307,15 @@ export class Engine extends EventEmitter {
       for (const a of alerts) this.log('error', { moved: `${a.name} 在 ghost deck 核准前由指令產生，已先移到 .deck/未核准。`, changed: `${a.name} 在 ghost deck 核准前，於指令執行期間被改寫。檔案沒有移動。`, unsure: `ghost deck 還沒核准，資料夾裡出現了 ${a.name}。檔案沒有移動。` }[a.kind])
       return alerts
     } catch (e) { this.log('error', '無法檢查 pptx 是否經過核准：' + e.message); return [] }
+  }
+  /** 新的 Word、Excel 與舊 pptx 先轉成文字，並告訴 AI 放在哪裡。 */
+  async read(content) {
+    try {
+      const { done, failed } = await this.reading.update(() => this.stopped)
+      if (done.length) this.log('info', `已把素材轉成文字供 AI 閱讀：${done.join('、')}`)
+      for (const n of failed) this.log('error', `「${n}」沒有轉成文字：${this.store.texts[n].error}`)
+      return addText(content, this.reading.note())
+    } catch (e) { this.log('error', '無法讀取素材：' + e.message); return content }
   }
   /** 在對話紀錄標出這個動作的結果。 */
   mark(id, state, failed) {
@@ -312,23 +357,22 @@ export class Engine extends EventEmitter {
     if (shown) this.log('user', shown); else this.changed()
     content = this.keepEdits(content)
     try { this.sources.begin(this.legacySources()) } catch (e) { this.log('error', '無法備份素材：' + e.message) }
-    if (this.store.pending) {
-      const text = `（畫面上的「${this.store.pending.title || '審閱'}」還在等使用者處理，這則訊息不是它的回答。內容不需要更動時，不必重新提問或送審。）`
-      content = typeof content === 'string' ? `${content}\n\n${text}` : [...content, { type: 'text', text }]
-    }
-    this.base = null; this.commands.clear(); this.asking.clear(); this.background = false
+    if (this.store.pending) content = addText(content, `（畫面上的「${this.store.pending.title || '審閱'}」還在等使用者處理，這則訊息不是它的回答。內容不需要更動時，不必重新提問或送審。）`)
+    this.base = null; this.commands.clear(); this.asking.clear(); this.readonly.clear(); this.background = false
     try { this.edits.begin(); this.scan() } catch (e) { this.log('error', '無法留意 pptx 的變動：' + e.message) }
     const eye = setInterval(() => this.scan(), 250)
+    this.abort = new AbortController()
+    content = await this.read(content)
     let finish
     const finished = new Promise(r => { finish = r })
     const input = (async function * () {
       yield { type: 'user', parent_tool_use_id: null, message: { role: 'user', content } }
       await finished // 保持輸入開啟，權限詢問與工具才能回應
     })()
-    this.abort = new AbortController()
     let sawResult = false, touched = false, fault = null // fault：這一輪失敗的原因，只報一次
     const fail = x => { fault ||= {}; for (const k of ['status', 'error', 'text']) if (x[k] != null && x[k] !== '') fault[k] ??= x[k] }
     try {
+      if (this.stopped) throw new Error('已停止')
       const q = query({
         prompt: input,
         options: {
@@ -363,7 +407,7 @@ export class Engine extends EventEmitter {
           this.retry = null; touched = true; this.store.rewind = null; if (this.store.active) this.store.active.touched = true
           for (const b of m.message.content) {
             if (b.type === 'text' && b.text.trim()) this.log('ai', b.text)
-            else if (b.type === 'tool_use' && !b.name.startsWith('mcp__deck__')) { this.log('tool', describe(b, this.deck.dir), { id: b.id, detail: detailOf(b, this.deck.dir), check: (b.name === 'Bash' && isCheckScript(String(b.input?.command || ''), this.deck.pluginDir)) || undefined, ...this.marks.get(b.id) }) }
+            else if (b.type === 'tool_use' && !b.name.startsWith('mcp__deck__')) { this.log('tool', describe(b, this.deck.dir), { id: b.id, detail: detailOf(b, this.deck.dir), check: (b.name === 'Bash' && this.isCheck(b.input?.command)) || undefined, ...this.marks.get(b.id) }) }
           }
         } else if (m.type === 'user' && Array.isArray(m.message.content)) {
           for (const b of m.message.content) if (b.type === 'tool_result') this.result(b)
@@ -386,6 +430,7 @@ export class Engine extends EventEmitter {
       try {
         const { failed } = this.versions.saveAll(roundLabel(shown), { notes })
         if (failed.length) this.log('error', '無法存下版本：' + failed.join('；'))
+        if (touched) { this.store.direct = []; this.reading.told() }
         if (touched) this.store.pptxSeen = this.deck.times() // 沒處理到的那一輪，手動修改的提醒下次還要再說
         for (const n of this.edits.news()) (this.store.pptxSeen ||= {})[n] = -1 // 這一輪改過、還沒告訴 AI 的，下次再說
       } catch { /* 資料夾讀不到時沿用上次的紀錄 */ }
@@ -472,6 +517,14 @@ export class Engine extends EventEmitter {
   }
 }
 
+/** 在訊息後面補上一段說明。接在最後一個文字區塊裡：斜線指令必須留在最後一塊，才會被辨識。 */
+export function addText(content, text) {
+  if (!text) return content
+  if (typeof content === 'string') return `${content}\n\n${text}`
+  const last = content.at(-1)
+  return last?.type === 'text' ? [...content.slice(0, -1), { ...last, text: `${last.text}\n\n${text}` }] : [...content, { type: 'text', text }]
+}
+
 /** 這一輪沒完成時要還給使用者的內容。AI 已經開始處理的，只還待審項目；已經同意的不必再審一次。 */
 export function leftover(back, touched, pending) {
   if (!touched) return back
@@ -541,6 +594,12 @@ export function noteQuestions(note) {
   return String(note || '').split(/\r?\n/).flatMap(l => /^\s*\d+\s*[.、．)）]\s*(.*[？?].*)$/.exec(l)?.[1].trim() || []).slice(0, 12).map((question, i) => ({ id: `note${i + 1}`, question }))
 }
 
+/** 回答都是「目前內容」，不需要修改檔案。這時可以和核准一起送出。 */
+export function keepsAsIs(pending, answers = {}) {
+  if (answerText(answers[REPLY])) return false
+  return (pending.questions || []).every(q => { const a = answers[q.id]; return !answerText(a) || (!!q.current && a?.p?.length === 1 && a.p[0] === q.current && !String(a.t || '').trim()) })
+}
+
 /** 審閱時的逐題回答與補充說明。沒有填任何內容時回傳空字串。 */
 export function reviewReply(pending, answers = {}) {
   const qs = pending.questions || [], extra = answerText(answers[REPLY])
@@ -553,7 +612,7 @@ export const REPLY = '_reply' // 補充說明在答案裡的欄位名稱
 export function commentsMessage(target, comments) {
   const blocks = [{ type: 'text', text: `使用者審閱 ${target}，留下 ${comments.length} 則評語。座標是頁面寬高的百分比（左、上、寬、高）。` }]
   comments.forEach((c, n) => {
-    blocks.push({ type: 'text', text: [`${n + 1}. ${c.page ? 'P' + c.page + ' ' : ''}${c.object}${c.objectId ? `（物件編號 ${c.objectId}）` : ''}`,
+    blocks.push({ type: 'text', text: [`${n + 1}. ${c.code ? `[${c.code}] ` : ''}${c.page ? 'P' + c.page + ' ' : ''}${c.object}${c.objectId ? `（物件編號 ${c.objectId}）` : ''}`,
       c.region ? `   範圍：${c.region.map(v => Math.round(v)).join(', ')}` : '', c.kind ? `   類型：${c.kind}` : '', `   評語：${c.text || '（沒有補充文字，請依類型判斷）'}`].filter(Boolean).join('\n') })
     const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(c.image || '')
     if (m && n < 12) blocks.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: m[1] } })

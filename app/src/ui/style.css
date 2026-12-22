@@ -36,7 +36,7 @@ label{display:grid;gap:4px;font-weight:600}label .dim,label input,label textarea
 #more,#ver{width:auto;max-width:320px;min-height:38px}
 .asks{display:grid;gap:10px}.asks textarea{min-height:42px}
 .panel{position:sticky;top:0;max-height:calc(100cqh - 92px);display:flex;flex-direction:column;gap:10px}.panel .scroll{flex:1;overflow:auto;display:grid;gap:10px;align-content:start;padding:3px}.panel #done{flex:none}
-.panel.wide{max-width:860px;margin:auto}.panel .card{padding:12px 14px}#edit:empty,#list:empty{display:none}
+.panel.wide{max-width:860px;margin:auto}.panel .card{padding:12px 14px}#edit:empty,#sent:empty,#list:empty{display:none}
 dl{margin:0;display:grid;gap:2px}dt{color:var(--dim);font-size:13.5px}dd{margin:0 0 10px}
 .rev{display:grid;grid-template-columns:180px minmax(0,1fr) 350px;gap:18px;align-items:start}
 .rev.text{grid-template-columns:minmax(0,1fr) 350px}
@@ -72,7 +72,7 @@ a{color:inherit}button[aria-pressed=true] code,.stage code{background:none;paddi
 #permit{position:fixed;inset:auto 20px 20px auto;width:min(640px,calc(100vw - 40px));max-height:calc(100vh - 40px);background:var(--panel);border:2px solid var(--red);border-radius:10px;padding:16px;display:grid;gap:10px;box-shadow:0 8px 30px #0005;z-index:5}
 #permit pre{margin:0;background:var(--soft);padding:10px;border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px}
 #say{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--on);padding:9px 16px;border-radius:6px;max-width:80vw;z-index:9}
-@media(max-width:1050px){.rev{grid-template-columns:minmax(0,1fr) 320px}.pages{grid-column:1/-1;grid-auto-flow:column;grid-auto-columns:150px;max-height:none}}
+@media(max-width:1050px){.rev{grid-template-columns:minmax(0,1fr) 320px}.rev:not(.compare) .side,.compare .pages{grid-column:1/-1}.pages{grid-auto-flow:column;grid-auto-columns:150px;max-height:none}}
 #note[open] summary{margin-bottom:8px}
 
 #permit .scroll{overflow:auto;max-height:45vh;min-height:60px;display:grid;gap:8px}#permit summary{cursor:pointer;font-size:13.5px;margin:2px 0 6px}
@@ -92,3 +92,8 @@ dialog{background:var(--panel);color:var(--ink);border:1px solid var(--edge);bor
 .lines button.has{background:light-dark(#fbeeea,#3a2019);padding-inline-end:46px;position:relative}.lines button.has::after{content:attr(data-n);position:absolute;right:8px;top:4px;background:#c8371e;color:#fff;font-size:12px;font-weight:700;line-height:20px;min-width:20px;padding:0 6px;border-radius:10px;text-align:center}
 @media(max-width:900px){.rev,.rev.text,.rev.compare,.two{grid-template-columns:minmax(0,1fr)}.panel{position:static;max-height:none}.panel .scroll{overflow:visible}.panel #done{position:sticky;bottom:0;box-shadow:0 -4px 14px #0003}.steps>.dim{display:none}}
 .issues ul{margin:2px 0 6px;padding-inline-start:1.2em;font-size:13.5px}.issues .link{min-height:0;padding:0}.issues>p+ul+p{margin-top:6px}#todo[open]{max-height:30vh;overflow:auto}dialog .scroll{max-height:45vh;overflow:auto}.finish .warn{white-space:normal}.finish ul{margin:4px 0;padding-inline-start:1.2em}
+.side{display:grid;gap:8px;align-content:start}.side .pages{max-height:calc(100cqh - 140px)}#filter{min-height:36px;padding:4px 8px;font-size:13.5px}.over #filter{width:auto;flex:none}
+.over table{border-collapse:collapse;width:100%}.over th,.over td{text-align:start;vertical-align:top;padding:7px 8px;border-bottom:1px solid var(--line)}.over thead th{color:var(--dim);font-size:13px}.over .node th{background:var(--soft);font-size:14px}.over .link{white-space:normal;text-align:start;padding:0;min-height:0;font-weight:600}.over em{font-style:normal;color:var(--red);font-size:13.5px}.over td:first-child{white-space:nowrap}.over td:last-child{min-width:90px}
+.find{margin-bottom:14px}.find .row{flex-wrap:nowrap}#hits{display:grid;gap:8px;max-height:28vh;overflow:auto}#hits ul{margin:2px 0 0;padding-inline-start:1.2em;font-size:14px}#hits .link{min-height:0;padding:0}.el.hit,.lines button.hit{outline:2.5px solid #d99000;outline-offset:1px}
+.res{margin:2px 0 8px;overflow-wrap:anywhere}.res .bad,.res em{font-style:normal;color:var(--red)}#last p{margin-top:8px}.notes ul{margin:0;padding-inline-start:1.2em}.now{margin-inline-start:6px;font-size:12px;border:1px solid currentColor;border-radius:99px;padding:0 7px}
+.files:empty{display:none}.files{margin-top:8px}.chat form{flex-wrap:wrap}.chat form textarea{flex:1 1 60%}.chat .files{flex-basis:100%;margin:0}

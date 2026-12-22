@@ -13,15 +13,16 @@ export class Edits {
   /** 每輪開始，目前的檔案都已經存成版本。 */
   begin() {
     this.versions.clearHeld(true); this.list = []; this.told = new Set(); this.seen = null
-    const v = this.versions.read()
+    this.at = Date.now(); this.versions.pinned.clear()
+    const v = this.versions.read(); for (const [n, l] of Object.entries(v)) if (l.length) this.versions.pin(n, l.at(-1).n)
     this.base = Object.fromEntries(Object.entries(v).filter(([, l]) => l.length).map(([n, l]) => [n, path.join(this.versions.dir, l.at(-1).file)]))
   }
 
   /**
-   * 記下有變動的 pptx。byCommand：變動期間有指令在執行，分不清是誰改的；沒有指令在執行就是使用者改的。
+   * 記下有變動的 pptx。run：變動期間正在執行的指令代號，分不清是誰改的；沒有指令在執行就是使用者改的。
    * ghost deck 沒有有效核准時不記錄，由關卡處理。
    */
-  scan(byCommand) {
+  scan(run) {
     if (!this.deck.approved()) { this.seen = null; return }
     let now; try { now = this.deck.pptxTimes() } catch { return }
     if (!this.seen) { this.seen = now; return }
@@ -31,9 +32,10 @@ export class Edits {
         const data = fs.readFileSync(path.join(this.deck.dir, name)); if (!whole(data)) continue
         const isNew = !(name in this.seen), hash = sha(data); this.seen[name] = t
         if (this.last(name)?.hash === hash) continue
-        if (byCommand) { this.list.push({ name, hash, file: this.versions.hold(name, data) }); continue }
-        const v = this.versions.save(name, '你在 AI 執行期間的修改'); if (!v || isNew) continue
-        this.list.push({ name, hash, n: v.n, file: path.join(this.versions.dir, v.file) }); this.told.add(name)
+        if (run) { this.list.push({ name, hash, run, file: this.versions.hold(name, data) }); continue }
+        const last = this.last(name), v = this.versions.save(name, '你在 AI 執行期間的修改', null, last?.n); if (!v || isNew) continue
+        if (v.n === last?.n) this.list.splice(this.list.indexOf(last), 1)
+        this.versions.pin(name, v.n); this.list.push({ name, hash, n: v.n, file: path.join(this.versions.dir, v.file) }); this.told.add(name)
       } catch { /* 檔案正在寫入，下次再讀 */ }
     }
   }
@@ -55,12 +57,14 @@ export class Edits {
         for (const x of mid) {
           const prev = at(l[l.indexOf(x) - 1]?.file || first), me = at(x.file); if (!prev) continue // 這一輪才新增的檔案
           const texts = gone(prev, me, here ? at(cur) : { slides: [] }), sure = !!x.n
-          if (!texts.length && !sure && me.modified === prev.modified) continue // AI 自己的中間結果
+          // 一個指令只留下一種內容，就是指令寫的。同時出現兩種以上，或檔案屬性顯示剛由 PowerPoint 存檔，才可能是使用者改的
+          const mixed = x.run === 'background' || new Set(l.filter(y => y.run === x.run).map(y => y.hash)).size > 1, office = me.modified !== prev.modified && Date.parse(me.modified.slice(0, 19).replace(' ', 'T') + 'Z') >= this.at - 60000
+          if (!sure && !office && !(mixed && texts.length)) continue
           const n = x.n || this.versions.adopt(name, x.file, '執行期間的內容，可能有你的修改')
           if (texts.length) out.lost.push({ name, n, sure, texts }); else out.kept.push([name, n])
         }
       }
-    } finally { this.versions.clearHeld(); this.list = [] }
+    } finally { this.versions.pinned.clear(); this.versions.clearHeld(); this.list = [] }
     return out
   }
 }

@@ -35,6 +35,12 @@ export class QA {
 
   /** 送出的評語也一起留存。 */
   addComments(target, comments, at = Date.now()) { this.write([...this.read(), { at, stage: '評語', title: target, items: [], comments }]) }
+  /** AI 回報的處理結果，記在同一則評語上。by：代號對應到結果。 */
+  addResults(by) {
+    const list = this.read(), hit = list.flatMap(e => e.comments || []).filter(c => c.code && by.has(c.code)); if (!hit.length) return
+    for (const c of hit) { const r = by.get(c.code); c.result = { status: r.status, note: r.note || '' } }
+    this.write(list)
+  }
   /** 沒有送到 AI 而還給使用者時，拿掉那次的紀錄。 */
   remove(at) { if (at) this.write(this.read().filter(e => e.at !== at)) }
 
