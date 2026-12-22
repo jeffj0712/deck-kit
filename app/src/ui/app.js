@@ -34,7 +34,7 @@ function take(s) {
   if (back) say(back.text)
   if (!d && !['home', 'settings'].includes(view)) view = 'home'
   if (d && old?.dir !== d.dir) { R = fresh(); ans = noAns(); view = d.pending ? pendingView(d.pending) : 'chat' }
-  else if (d?.pending && old?.pending?.id !== d.pending.id) {
+  else if (d?.pending && old?.pending?.id !== d.pending.id && !(back && d.running)) { // 送出新訊息時放回的待審項目，不打斷目前的對話
     // 正在寫東西時不跳走，改用上方的通知
     if (view === 'settings' || filled(R.draft) || typing()) R.wait = d.pending.id; else view = pendingView(d.pending)
   }
@@ -63,7 +63,7 @@ function drawNotice() {
   $('alerts').innerHTML = S.recent.filter(x => x.dir !== d?.dir && ['permit', 'pending', 'halt'].includes(x.status)).map(x => h1(`另一份簡報「${esc(x.name)}」${STATUS[x.status]}。`, `<button data-other="${esc(x.dir)}">前往</button>`)).join('')
     + (d?.gone ? h1('找不到這份簡報的資料夾，可能已改名、搬移或刪除。重新指定位置後，對話、評語與進度都會接續。', '<button class="go" data-halt="relocate">重新指定位置</button>') : '')
     + (d?.retry ? h1(`連線異常：${esc(d.retry.why)}正在自動重試（第 ${d.retry.attempt} 次，最多 ${d.retry.max} 次）。`, '') : '')
-    + (h && !d.running ? h1(`<strong>${esc(h.title)}</strong>${h.back === 'content' ? ' 剛才送出的內容，AI 還沒有收到。' : ''}`, hb('retry', h.retry ? '重試' : '繼續', true) + (h.action === 'settings' ? hb('settings', '前往連線設定') : '') + (h.back === 'content' ? hb('back', '放回，先不送') : h.back === 'pending' ? hb('back', '回到剛才的審閱') : '') + hb('ok', '關閉提醒')) : '')
+    + (h && !d.running ? h1(`<strong>${esc(h.title)}</strong>${h.retry ? ' 剛才送出的內容，AI 還沒有處理。' : ''}`, hb('retry', h.retry ? '重試' : '繼續', true) + (h.action === 'settings' ? hb('settings', '前往連線設定') : '') + (h.back === 'content' ? hb('back', '放回，先不送') : h.back === 'pending' ? hb('back', '回到剛才的審閱') : '') + (h.back ? '' : hb('ok', '關閉提醒'))) : '')
     + (d?.alerts || []).map(a => `<div><span>${{ moved: `ghost deck 還沒核准，AI 的指令就產生了「${esc(a.name)}」，已先移走。如果是你自己放的，請放回。`, changed: `ghost deck 還沒核准，「${esc(a.name)}」在 AI 執行指令時被改寫。檔案沒有移動，請確認是不是你改的。`, unsure: `ghost deck 還沒核准，資料夾裡出現了「${esc(a.name)}」。檔案沒有移動，請確認是不是你放的。` }[a.kind]}</span>${a.kind === 'moved' ? b(a, 'back', '放回資料夾') : a.kind === 'changed' && a.n ? b(a, 'restore', '還原成執行前') : ''}${b(a, 'open', '開啟位置')}${b(a, 'ok', a.kind === 'moved' ? '不需要，關閉提醒' : '保留現狀')}</div>`).join('')
 }
 const STATUS = { permit: '等你同意', running: 'AI 執行中', pending: '等你處理', halt: '流程已暫停', done: '已完成', idle: '閒置' }
@@ -286,6 +286,7 @@ function targets() {
 }
 /** path：目前的檔案，或某一版的路徑。 */
 function slides(path = shown()) {
+  if (path === R.target && isLost()) return [] // 檔案已不在，不沿用先前的畫面
   if (R.target === 'ghostdeck') return (path === R.target ? S.deck.files.pages : R.data[path]?.pages || []).map(p => {
     const c = p.chart && !/^無/.test(p.chart), sh = [{ name: '標題', cls: 'title', text: p.title, box: [5, 7, 90, 15] }]
     if (c) sh.push({ name: '圖表', cls: 'chart', text: p.chart, box: [5, 27, 50, 58] })

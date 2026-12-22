@@ -280,6 +280,7 @@ test('連線失敗時流程暫停，內容可以重試或放回；重試後從�
   await engine.send('甲', '甲', { back })
   let h = engine.store.halt
   assert.equal(h.kind, 'error'); assert.match(h.title, /金鑰被拒絕（狀態 403）/); assert.equal(h.action, 'settings'); assert.deepEqual(h.back, back)
+  assert.doesNotMatch(engine.store.log.map(l => l.text).join(), /aborted/)
   assert.equal(engine.store.log.filter(l => l.kind === 'error').length, 1) // 同一個錯誤只報一次
   await engine.resume()
   assert.match(engine.store.log.findLast(l => l.kind === 'user').text, /^重試：甲/); assert.match(JSON.stringify(api.reqs.at(-1).body.messages), /甲/)
@@ -314,4 +315,18 @@ test('選項與補充說明分開保留；舊格式的答案照常使用', () =>
   const p = { type: 'questions', title: '確認', questions: [{ id: 'a', question: '一', multi: true }, { id: 'b', question: '二' }, { id: 'c', question: '三' }] }
   const s = answersMessage(p, { a: { p: ['A', 'C'], t: '另加 D' }, b: '舊答案', c: { p: [], t: '' } })
   assert.match(s, /選擇：A、C。補充：另加 D/); assert.match(s, /答：舊答案/); assert.match(s, /沒有回答，請標為待補/)
+})
+
+test('失敗的訊息不留在 AI 的對話裡；關閉提醒或改送別的訊息時內容會還給使用者', { timeout: 90000 }, async t => {
+  const { api, engine } = await setup(t, [[say('一好')], 403, 403, [say('二好')], 403, [say('四好')], [say('五好')]]), got = []
+  engine.on('returned', b => got.push(...b))
+  const last = () => JSON.stringify(api.reqs.filter(r => (r.body.tools || []).length > 3).at(-1).body.messages), times = x => last().split(x).length - 1
+  await engine.send('第一句', '第一句')
+  await engine.send('評語乙', '評語乙', { back: { text: '評語乙' } })
+  await engine.resume(); assert.equal(times('評語乙'), 1)
+  await engine.resume(); assert.equal(times('評語乙'), 1); assert.equal(times('第一句'), 1); assert.equal(engine.store.rewind, null)
+  await engine.send('評語丙', '評語丙', { back: { text: '評語丙' } }); assert.deepEqual(got, [])
+  await engine.send('你好嗎', '你好嗎'); assert.deepEqual(got, [{ text: '評語丙' }])
+  assert.equal(times('評語丙'), 0); assert.equal(times('評語乙'), 1); assert.equal(times('二好'), 1)
+  await engine.send('接著', '接著'); assert.equal(times('你好嗎'), 1); assert.equal(times('評語丙'), 0)
 })

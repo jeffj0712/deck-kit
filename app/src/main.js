@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { testConnection, buildEnv, isPlain, normalizeBase, WRAPPER } from './connection.js'
 import { Deck, run } from './deck.js'
 import { QA } from './qa.js'
-import { Engine, answerText, answersMessage, commentsMessage, noteQuestions, reviewReply } from './engine.js'
+import { Engine, leftover, answerText, answersMessage, commentsMessage, noteQuestions, reviewReply } from './engine.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const packed = app.isPackaged
@@ -130,12 +130,13 @@ async function open(dir) {
   if (store.queued?.length) { putBack(me, store.queued); store.queued = [] } // 上次關閉時還在排隊的內容
   if (store.active) { // 上次執行到一半就關閉
     const { back, again, touched } = store.active
-    store.halt = { kind: 'crashed', title: '上次執行到一半就關閉了，流程暫停在這裡。', back: touched ? (back?.pending && !store.pending ? { pending: back.pending } : null) : back, again: touched ? null : again }
+    store.halt = { kind: 'crashed', title: '上次執行到一半就關閉了，流程暫停在這裡。', back: leftover(back, touched, store.pending), again: touched ? null : again, final: again?.final }
+    if (!touched) engine.rollback(store.active.tip)
     store.active = null
   }
   me.save = () => { clearTimeout(me.timer); me.timer = null; writeJson(storeFile(dir), store) }
   engine.on('save', me.save)
-  engine.on('returned', b => putBack(me, b))
+  engine.on('returned', (b, what) => putBack(me, b, what))
   engine.on('change', () => push(me))
   engine.on('stderr', d => process.env.DECK_APP_DEBUG && process.stderr.write(d))
   leave(); remember(dir, from); me.save(); await refresh()
@@ -147,6 +148,8 @@ function putBack(c, list, what = '排隊中的內容沒有送出') {
   const d = c.store.drafts ||= {}, n = { c: 0, a: 0, m: 0, p: 0 }, say = t => { d.msg = [d.msg, t].filter(Boolean).join('\n'); n.m++ }
   for (const b of list) {
     c.qa.remove(b.qa)
+    for (const [k, v] of Object.entries(b.last || {})) if (v) d[k] = v; else delete d[k]
+    if ('approval' in b) { c.deck.undoApproval(b.approval); n.p++ }
     for (const g of b.groups || []) { d[g.key] = [...g.comments, ...(d[g.key] || [])].map((x, i) => ({ ...x, id: i + 1 })); n.c += g.comments.length }
     if (b.answers && (!c.store.pending || c.store.pending.id === b.pending.id)) { c.store.pending = b.pending; d[b.pending.id] = b.answers; n.a++ } else if (b.answers) say(b.answersText)
     else if (b.pending && !c.store.pending) { c.store.pending = b.pending; n.p++ }
@@ -174,7 +177,7 @@ function snapshot() {
   if (cur) {
     const { engine, store } = cur, { back, again, ...halt } = store.halt || {}
     s.deck = {
-      status: statusOf(cur), retry: engine.retry, gone: cur.gone, lost: cur.gone ? [] : lost(cur), halt: store.halt ? { ...halt, retry: !!again, back: back ? (back.groups?.length || back.answers || back.text || back.task ? 'content' : back.pending ? 'pending' : '') : '' } : null,
+      status: statusOf(cur), retry: engine.retry, gone: cur.gone, lost: cur.gone ? [] : lost(cur), halt: store.halt ? { ...halt, retry: !!again, back: back ? (back.groups?.length || back.answers || back.text || back.task ? 'content' : back.pending || 'approval' in back ? 'pending' : '') : '' } : null,
       dir: cur.dir, name: path.basename(cur.dir), files: cur.files, versions: engine.versions.list(), qa: cur.qa.read(), fileError: cur.fileError, running: engine.running, queue: engine.queue.map(q => q.shown || ''), autoRun: engine.autoRun, alerts: store.alerts || [],
       log: store.log, pending: store.pending, drafts: store.drafts || {}, cost: store.cost || 0, started: !store.fresh && (!!store.sessionId || store.log.length > 0),
       permissions: [...engine.permissions.values()].map(({ done, ...p }) => p),
@@ -351,7 +354,9 @@ const handlers = {
         if (text) record(c, p, review, undefined, back.qa)
         for (const g of list) {
           try { c.qa.addComments(g.target, plain(g), back.qa) } catch (e) { c.engine.log('error', '評語紀錄沒有存成功：' + e.message) }
-          ;(store.drafts ||= {})['l:' + g.key.slice(2)] = { at: back.qa, list: plain(g) } // 改完後可以逐則對照
+          const k = 'l:' + g.key.slice(2), d = store.drafts ||= {}
+          back.last = { ...back.last, [k]: d[k] || null }
+          d[k] = { at: back.qa, list: plain(g) } // 改完後可以逐則對照
         }
       },
     })
@@ -366,6 +371,7 @@ const handlers = {
     const c = ready(), p = c.store.pending
     if (c.engine.running) throw new Error('AI 還在執行，請等這一輪結束再核准。')
     if (c.approving) throw new Error('正在處理上一次的核准。')
+    if (c.store.halt?.back) { c.engine.release(); c.engine.changed(); throw new Error('剛才沒有送到 AI 的內容已經放回，請看過後再同意。') }
     c.approving = true
     try {
       const text = reply(c, review), own = p?.type === 'review' && p.stage === target
@@ -382,15 +388,15 @@ const handlers = {
       if (file && c.loaded.get(file) !== stamp(c, file)) throw new Error('這份 pptx 還沒有成功載入，不能同意。')
       if (c.store.pending !== p || c.engine.running) throw new Error('狀態已經改變，請再確認一次。')
       if (target === 'ghostdeck') {
-        const msg = await c.deck.approve(c.store.sessionId, shown)
+        const approval = c.store.approval || null, msg = await c.deck.approve(c.store.sessionId, shown)
         c.engine.versions.keep('ghostdeck.md', '已核准')
-        c.engine.send(msg + '\n使用者已在審稿畫面核准 ghost deck。請依流程進入步驟 5，先做 1 到 2 頁樣板頁；若是再核准，從原本中斷的地方繼續。', '核准 ghost deck', { answers: own })
+        c.engine.send(msg + '\n使用者已在審稿畫面核准 ghost deck。請依流程進入步驟 5，先做 1 到 2 頁樣板頁；若是再核准，從原本中斷的地方繼續。', '核准 ghost deck', { answers: own, back: { approval, agreed: true, ...(own ? { pending: p } : {}) } })
       } else {
-        if (text) record(c, p, review, label)
+        const at = Date.now(); if (text) record(c, p, review, label, at)
         if (review) dropDraft(c, review.id)
         if (target === 'storyline') c.engine.versions.keep('storyline.md', '已同意故事線')
         else if (file && path.dirname(c.deck.inside(file)) === c.deck.inside('.')) c.engine.versions.keep(path.basename(file), `已同意${label}`)
-        c.engine.send(`使用者已審閱並同意${label}，請繼續下一步。` + (text ? `請把以下回答套用到後續內容。\n\n${text}` : ''), `同意${label}` + (text ? '\n\n' + text : ''), { answers: true, final: target === 'final' })
+        c.engine.send(`使用者已審閱並同意${label}，請繼續下一步。` + (text ? `請把以下回答套用到後續內容。\n\n${text}` : ''), `同意${label}` + (text ? '\n\n' + text : ''), { answers: true, final: target === 'final', back: { pending: p, agreed: true, ...(text ? { qa: at, answers: review.answers, answersText: text } : {}) } })
       }
     } finally { c.approving = false }
     await refresh(); return snapshot()
@@ -407,14 +413,12 @@ const handlers = {
     c.store.alerts = c.store.alerts.filter(x => x !== a); c.save()
     await refresh(); return snapshot()
   },
-  /** 流程暫停時：retry 重試或繼續，back 放回沒送到的內容，ok 關閉提醒。 */
+  /** 流程暫停時：retry 重試或繼續，其他值關閉提醒，沒送到的內容一律放回。 */
   halt(action) {
     const c = action === 'retry' ? ready() : need(), h = c.store.halt
     if (!h || c.engine.running) return snapshot()
     if (action === 'retry') { c.engine.resume(); return snapshot() }
-    c.store.halt = null
-    if (action === 'back' && h.back) putBack(c, [h.back], '這些內容沒有送到 AI')
-    c.engine.changed(); return snapshot()
+    c.engine.release(); c.engine.changed(); return snapshot()
   },
   askAgain() { need().engine.autoRun = false; return snapshot() },
   stop() { need().engine.stop() },
@@ -472,8 +476,8 @@ app.whenReady().then(async () => {
   })
   // 在其他程式改過檔案再切回來時，重新讀取
   win.on('focus', async () => {
-    const c = cur, old = JSON.stringify(c?.files); if (!c) return
-    await refresh(); if (cur === c && JSON.stringify(c.files) !== old) push()
+    const c = cur, now = () => JSON.stringify([c.files, c.gone, c.fileError]); if (!c) return
+    const old = now(); await refresh(); if (cur === c && now() !== old) push()
   })
   win.loadFile(page)
 })

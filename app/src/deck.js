@@ -145,6 +145,11 @@ export class Deck {
     const h = JSON.parse(r.out).hookSpecificOutput
     return h?.permissionDecision === 'deny' ? { deny: h.permissionDecisionReason } : {}
   }
+  /** 核准還沒送到 AI 就取消：回到核准前的狀態。 */
+  undoApproval(previous) {
+    this.store.approval = previous || null
+    if (previous) this.writeApproval(); else fs.rmSync(path.join(this.dir, '.deck', 'approved.json'), { force: true })
+  }
   writeApproval() {
     const { record, snapshot } = this.store.approval, d = path.join(this.dir, '.deck')
     fs.mkdirSync(d, { recursive: true }); this.inside('.deck')

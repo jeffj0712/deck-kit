@@ -243,14 +243,16 @@ export class Engine extends EventEmitter {
    * back：沒有送出時，要還給使用者的內容。start：真正開始執行時呼叫。
    * notes：這一輪的評語，和版本存在一起。final：使用者同意完稿後的最後一輪。
    */
-  async send(content, shown, { answers = false, back = null, start = null, notes = null, final = false } = {}) {
+  async send(content, shown, { answers = false, back = null, start = null, notes = null, final = false, retry = false } = {}) {
+    if (!retry) this.release()
     if (answers) this.store.pending = null
     if (this.running) { this.queue.push({ content, shown, back, start, notes, final }); this.saveQueue(); return }
     this.running = true; this.waiting = false; this.stopped = false
     start?.()
     const again = { content, shown, notes, final }
     this.retry = null; this.denied = ''; this.marks = new Map()
-    this.store.halt = null; this.store.active = { back, again }
+    const tip = this.store.rewind || this.tip()
+    this.store.halt = null; this.store.active = { back, again, tip }
     if (shown) this.log('user', shown); else this.changed()
     content = this.keepEdits(content)
     if (this.store.pending) {
@@ -271,7 +273,7 @@ export class Engine extends EventEmitter {
       const q = query({
         prompt: input,
         options: {
-          cwd: this.deck.dir, env: this.env, model: this.model || undefined, resume: this.store.sessionId || undefined,
+          cwd: this.deck.dir, env: this.env, model: this.model || undefined, resume: this.store.sessionId || undefined, resumeSessionAt: (this.store.sessionId && this.store.rewind) || undefined,
           abortController: this.abort,
           settingSources: [], strictMcpConfig: true,
           plugins: [{ type: 'local', path: this.deck.pluginDir }],
@@ -299,7 +301,7 @@ export class Engine extends EventEmitter {
         } else if (m.type === 'assistant' && m.error) {
           fail({ error: m.error, text: m.message.content.map(b => b.text || '').join('') })
         } else if (m.type === 'assistant' && !m.parent_tool_use_id) {
-          this.retry = null; touched = true; if (this.store.active) this.store.active.touched = true
+          this.retry = null; touched = true; this.store.rewind = null; if (this.store.active) this.store.active.touched = true
           for (const b of m.message.content) {
             if (b.type === 'text' && b.text.trim()) this.log('ai', b.text)
             else if (b.type === 'tool_use' && !b.name.startsWith('mcp__deck__')) { this.log('tool', describe(b, this.deck.dir), { id: b.id, state: this.marks.get(b.id) }) }
@@ -315,7 +317,7 @@ export class Engine extends EventEmitter {
       }
       if (!sawResult) fail({ text: 'AI 沒有完成這一輪就結束了。' })
     } catch (e) {
-      fail({ text: e.message })
+      if (!(fault && this.abort.signal.aborted)) fail({ text: e.message }) // 自己中止的連線，原因已經記下
     } finally {
       finish()
       for (const p of [...this.permissions.values()]) p.done(false)
@@ -323,17 +325,18 @@ export class Engine extends EventEmitter {
       try {
         const { failed } = this.versions.saveAll(roundLabel(shown), { notes })
         if (failed.length) this.log('error', '無法存下版本：' + failed.join('；'))
-        this.store.pptxSeen = this.deck.times()
+        if (touched) this.store.pptxSeen = this.deck.times() // 沒處理到的那一輪，手動修改的提醒下次還要再說
       } catch { /* 資料夾讀不到時沿用上次的紀錄 */ }
       this.running = false; this.waiting = false
       this.retry = null; this.store.active = null
-      if (/No conversation found/i.test(fault?.text)) this.store.sessionId = null // 對話紀錄不在這台電腦，重試時從檔案接續
-      const pending = this.store.pending, rest = touched ? (back?.pending && !pending ? { pending: back.pending } : null) : back
+      if (/No conversation found/i.test(fault?.text)) this.store.sessionId = this.store.rewind = null // 對話紀錄不在這台電腦，重試時從檔案接續
+      const pending = this.store.pending, rest = leftover(back, touched, pending)
+      if (!touched) this.rollback(tip)
       let halt = null
       if (this.stopped) { this.log('info', '已停止。'); if (!pending) halt = { kind: 'stopped', title: '已停止，流程暫停在這裡。' } } else if (fault) { halt = { kind: 'error', ...explain(fault) }; this.log('error', halt.title + (halt.detail ? `\n${halt.detail}` : '')) } else if (final && !pending) this.store.done = true
       else if (!pending && this.denied) halt = { kind: 'denied', title: `你不同意「${this.denied}」，流程暫停在這裡。`, what: this.denied }
       else if (!pending && !this.store.done) halt = { kind: 'idle', title: 'AI 已回覆，但沒有提出下一步。' }
-      if (halt) this.store.halt = { ...halt, back: rest, again: touched || ['denied', 'idle'].includes(halt.kind) ? null : again }
+      if (halt) this.store.halt = { ...halt, back: rest, again: touched || ['denied', 'idle'].includes(halt.kind) ? null : again, final: final || undefined }
       if (fault && !this.stopped) this.returnQueue() // 接著送也會失敗，先還給使用者
       this.changed()
     }
@@ -347,10 +350,27 @@ export class Engine extends EventEmitter {
   /** 從中斷的地方繼續。AI 還沒有收到的訊息重新送出，否則請它接著做。 */
   resume() {
     const h = this.store.halt; if (!h || this.running) return
-    if (h.again) return this.send(h.again.content, `重試：${String(h.again.shown || '').split('\n')[0]}`, { ...h.again, back: h.back })
+    if (h.again) return this.send(h.again.content, `重試：${String(h.again.shown || '').split('\n')[0]}`, { ...h.again, back: h.back, retry: true })
     const why = { denied: `使用者剛才不同意執行「${h.what}」。請說明為什麼需要，或改用其他方式。`, idle: '', error: '上一輪因為連線問題中斷。', stopped: '上一輪被使用者停止。', crashed: '上一輪執行到一半，應用就關閉了。' }[h.kind] || ''
-    return this.send(why + '請先確認目前的檔案狀態，再從中斷的地方繼續流程。需要使用者回答或審閱時，照規則呼叫工具。', '繼續', { back: h.back?.pending ? { pending: h.back.pending } : null })
+    return this.send(why + '請先確認目前的檔案狀態，再從中斷的地方繼續流程。需要使用者回答或審閱時，照規則呼叫工具。', '繼續', { back: h.back?.pending ? { pending: h.back.pending } : null, final: h.final, retry: true })
   }
+
+  /** 結束暫停。沒有處理到的評語、回答與待審項目先還給使用者。 */
+  release() {
+    const h = this.store.halt; if (!h || this.running) return
+    this.store.halt = null
+    if (h.back) this.emit('returned', [h.back], '這些內容沒有送到 AI')
+  }
+
+  /** AI 對話紀錄目前的最後一筆。沒處理到的訊息不能留在對話裡，之後從這裡接續。 */
+  tip() {
+    const root = path.join(this.env?.CLAUDE_CONFIG_DIR || '', 'projects'), sid = this.store.sessionId
+    if (!sid || !this.env?.CLAUDE_CONFIG_DIR || !fs.existsSync(root)) return null
+    const f = fs.readdirSync(root).map(d => path.join(root, d, sid + '.jsonl')).filter(f => fs.existsSync(f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0]
+    if (!f) return null
+    return fs.readFileSync(f, 'utf8').split('\n').reduce((last, l) => { try { const d = JSON.parse(l); return d.uuid && 'parentUuid' in d && !d.isSidechain ? d.uuid : last } catch { return last } }, null)
+  }
+  rollback(tip) { if (tip) this.store.rewind = tip; else this.store.sessionId = this.store.rewind = null }
 
   returnQueue() {
     const back = this.queue.map(q => q.back).filter(Boolean)
@@ -363,6 +383,12 @@ export class Engine extends EventEmitter {
     if (!this.running) return
     this.stopped = true; this.returnQueue(); this.abort.abort()
   }
+}
+
+/** 這一輪沒完成時要還給使用者的內容。AI 已經開始處理的，只還待審項目；已經同意的不必再審一次。 */
+export function leftover(back, touched, pending) {
+  if (!touched) return back
+  return back?.pending && !back.agreed && !pending ? { pending: back.pending } : null
 }
 
 /** 版本紀錄的說明：這一輪 AI 依據什麼修改。 */
