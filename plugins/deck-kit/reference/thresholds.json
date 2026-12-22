@@ -1,5 +1,5 @@
 {
-  "_說明": "密度門檻。以下為暫定值，請用 check_deck.py --calibrate 對 5～10 份你滿意的簡報算出分布後改寫。只套用在正文頁，附錄頁不檢查密度。",
+  "_說明": "密度門檻。以下為暫定值，請用 check_deck.py --calibrate 對 5～10 份你滿意的簡報算出分布後改寫。只套用在正文頁，附錄頁不檢查密度。appendix_min_font_pt 可由 brief 的「附錄最小字級」覆寫；minutes_per_page_* 可由 brief 的「每頁分鐘範圍」覆寫。",
   "_calibrated": false,
   "title_max_chars": 40,
   "title_min_chars": 12,
@@ -9,6 +9,9 @@
   "body_max_elements": 8,
   "body_min_text_area_ratio": 0.20,
   "min_font_pt": 12,
+  "appendix_min_font_pt": 9,
+  "minutes_per_page_min": 2,
+  "minutes_per_page_max": 6,
   "support_points_min": 2,
   "support_points_max": 5
 }

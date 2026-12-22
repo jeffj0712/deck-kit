@@ -7,6 +7,10 @@
 
 一般模式：逐頁計算字數、內容元素數、文字框面積占比、最小字級，與
 reference/thresholds.json 的門檻比較。密度只檢查正文頁；用語檢查套用全部頁面。
+* 字級不看頁碼與來源列；附錄頁用較寬的標準（brief 的「附錄最小字級」可指定）
+* 元素數不計頁碼、來源列與裝飾線；表格、以文字框排成的網格各算一個元素
+* 同資料夾有 brief.md 時，檢查「簡報不得出現的字詞」：投影片文字、表格、講者備註、圖表文字、檔案屬性
+* 同資料夾有 ghostdeck.md 時，檢查頁面引用與時間分配
 
 正文與附錄的判斷，依序採用：
 1. --appendix-from N：第 N 頁起為附錄
@@ -25,11 +29,14 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import deck_brief  # noqa: E402
+import deck_timing  # noqa: E402
+import ghostdeck as gd  # noqa: E402
+import pptx_common as pc  # noqa: E402
 import wording  # noqa: E402
 
 try:
     from pptx import Presentation
-    from pptx.util import Pt
 except ImportError:  # pragma: no cover
     sys.stderr.write("需要 python-pptx：pip install python-pptx\n")
     sys.exit(2)
@@ -43,14 +50,6 @@ def text_len(s):
     return len(CJK.findall(s)) + len(LATIN_WORD.findall(s))
 
 
-def iter_shapes(shapes):
-    for sh in shapes:
-        if sh.shape_type == 6 and hasattr(sh, "shapes"):  # group
-            yield from iter_shapes(sh.shapes)
-        else:
-            yield sh
-
-
 def slide_title(slide):
     try:
         if slide.shapes.title is not None and slide.shapes.title.has_text_frame:
@@ -60,59 +59,91 @@ def slide_title(slide):
     except (KeyError, AttributeError):
         pass
     best = None
-    for sh in iter_shapes(slide.shapes):
+    for sh, box in pc.walk(slide.shapes):
         if getattr(sh, "has_text_frame", False) and sh.text_frame.text.strip():
-            top = sh.top or 0
+            top = box[1]
             if best is None or top < best[0]:
                 best = (top, sh.text_frame.text.strip().splitlines()[0])
     return best[1] if best else ""
+
+
+def count_grids(boxes):
+    """文字框排成的網格（至少 2 列 2 欄、左緣對齊）視為一個元素。
+
+    boxes：[(x, y, w, h)]。回傳 (元素數, 是否有網格)。
+    """
+    tol = 0.08 * pc.EMU_IN
+    rows = []
+    for b in sorted(boxes, key=lambda b: (b[1], b[0])):
+        if rows and abs(rows[-1][0][1] - b[1]) <= tol:
+            rows[-1].append(b)
+        else:
+            rows.append([b])
+
+    def aligned(r1, r2):
+        same = sum(1 for a in r1 if any(abs(a[0] - b[0]) <= tol for b in r2))
+        return len(r1) >= 2 and len(r2) >= 2 and same >= 2 and same >= min(len(r1), len(r2))
+
+    n, grid, i = 0, False, 0
+    while i < len(rows):
+        j = i
+        while j + 1 < len(rows) and aligned(rows[j], rows[j + 1]):
+            j += 1
+        if j > i:
+            n, grid, i = n + 1, True, j + 1
+        else:
+            n, i = n + len(rows[i]), i + 1
+    return n, grid
+
+
+def para_fonts(paragraphs):
+    return [r.font.size.pt for p in paragraphs if not pc.is_source(p.text)
+            for r in p.runs if r.font.size is not None and r.text.strip()]
 
 
 def measure(prs, slide):
     sw, sh_ = prs.slide_width, prs.slide_height
     area = float(sw * sh_) if sw and sh_ else 1.0
     title = slide_title(slide)
-    texts, elements, text_area, fonts = [], 0, 0, []
+    texts, boxes, elements, text_area, fonts = [], [], 0, 0, []
+    has_block = False  # 有表格、圖表或網格：單一元素就可以撐起一頁
     title_shape = None
     try:
         title_shape = slide.shapes.title
     except (KeyError, AttributeError):
         pass
-    for sh in iter_shapes(slide.shapes):
+    for sh, box in pc.walk(slide.shapes):
+        if pc.is_page_furniture(sh, box, sh_):
+            continue
         is_title = title_shape is not None and sh.shape_id == title_shape.shape_id
-        has_tf = getattr(sh, "has_text_frame", False) and sh.text_frame.text.strip()
-        if has_tf:
+        text = pc.text_of(sh)
+        if text.strip():
+            fonts += para_fonts(sh.text_frame.paragraphs)
             if not is_title:
-                texts.append(sh.text_frame.text)
-                elements += 1
-                if sh.width and sh.height:
-                    text_area += sh.width * sh.height
-            for para in sh.text_frame.paragraphs:
-                for run in para.runs:
-                    if run.font.size is not None and run.text.strip():
-                        fonts.append(run.font.size.pt)
-        elif getattr(sh, "has_table", False) and sh.has_table:
+                texts.append(text)
+                text_area += box[2] * box[3]
+                # 只有箭頭、破折號之類的符號，或來源列，不算內容元素
+                if pc.WORD_RE.search(text) and not pc.is_source(text):
+                    boxes.append(box)
+        elif pc.is_table(sh):
             elements += 1
-            cells = [c.text for r in sh.table.rows for c in r.cells]
-            texts.append("\n".join(cells))
-            if sh.width and sh.height:
-                text_area += sh.width * sh.height
-            for r in sh.table.rows:
-                for c in r.cells:
-                    for para in c.text_frame.paragraphs:
-                        for run in para.runs:
-                            if run.font.size is not None and run.text.strip():
-                                fonts.append(run.font.size.pt)
-        elif getattr(sh, "has_chart", False) and sh.has_chart:
+            has_block = True
+            texts.append("\n".join(c.text for r in sh.table.rows for c in r.cells))
+            text_area += box[2] * box[3]
+            fonts += para_fonts(p for _, p in pc.table_paragraphs(sh))
+        elif pc.is_chart(sh):
             elements += 1
-        elif sh.shape_type == 13:  # picture
+            has_block = True
+        elif sh.shape_type == 13 and min(box[2], box[3]) > 0.08 * pc.EMU_IN:  # 圖片，細長的裝飾線除外
             elements += 1
+    n, grid = count_grids(boxes)
     body_text = "\n".join(texts)
     return {
         "title": title,
         "title_len": text_len(title),
         "chars": text_len(body_text),
-        "elements": elements,
+        "elements": elements + n,
+        "has_block": has_block or grid,
         "text_area_ratio": round(min(text_area / area, 1.0), 3),
         "min_font": min(fonts) if fonts else None,
         "all_text": title + "\n" + body_text,
@@ -124,19 +155,49 @@ def appendix_flags(prs, slides_m, ghostdeck, appendix_from):
     if appendix_from:
         return [i + 1 >= appendix_from for i in range(n)]
     if ghostdeck and os.path.isfile(ghostdeck):
-        import check_ghostdeck
-
         with open(ghostdeck, encoding="utf-8") as f:
-            pages = check_ghostdeck.parse_ghostdeck(f.read())
+            pages = gd.ordered(gd.parse_ghostdeck(f.read()))
         if len(pages) == n:
-            pages = sorted(pages, key=lambda p: p["page"])
-            return [p["fields"].get("附錄頁") == "是" for p in pages]
+            return [gd.is_appendix(p) for p in pages]
     flags, on = [], False
     for m in slides_m:
         if m["title"].startswith("附錄"):
             on = True
         flags.append(on)
     return flags
+
+
+def page_label(i, title):
+    return "第{}頁「{}」".format(i, " ".join(title.split()) or "無標題")
+
+
+def check_page_refs(prs, pages, flags):
+    """成品裡沒換掉的 {ref:代號}，以及指到不存在或類別不符的手寫頁碼。"""
+    out = []
+    n = len(flags)
+    pos = gd.positions(pages) if len(pages) == n else {}
+    for i, slide in enumerate(prs.slides, 1):
+        for where, text in pc.all_texts(slide):
+            for m in gd.REF_RE.finditer(text):
+                hint = "應為 P{}".format(pos[m.group(1)]) if m.group(1) in pos else "ghostdeck 沒有這個代號或頁數不符"
+                out.append("第{}頁 {}：{} 沒有換成頁碼（{}）".format(i, where, m.group(0), hint))
+            if pc.is_source(text):
+                continue
+            for m in gd.SEE_REF_RE.finditer(text):
+                k = int(m.group(2))
+                if not 1 <= k <= n:
+                    out.append("第{}頁 {}：「{}」指到不存在的頁（共 {} 頁）".format(i, where, m.group(0), n))
+                elif m.group(1) == "附錄" and not flags[k - 1]:
+                    out.append("第{}頁 {}：「{}」指到的第 {} 頁不是附錄".format(i, where, m.group(0), k))
+    return out
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
 
 
 def run_check(path, ghostdeck, appendix_from):
@@ -147,8 +208,12 @@ def run_check(path, ghostdeck, appendix_from):
     if ghostdeck is None:
         cand = os.path.join(os.path.dirname(os.path.abspath(path)), "ghostdeck.md")
         ghostdeck = cand if os.path.isfile(cand) else None
+    deck_dir = os.path.dirname(os.path.abspath(ghostdeck or path))
+    brief = deck_brief.load(deck_dir)
+    pages = gd.parse_ghostdeck(read(ghostdeck)) if ghostdeck else []
     appx = appendix_flags(prs, ms, ghostdeck, appendix_from)
-    rules = wording.load_rules()
+    appx_font = deck_brief.number(brief, "附錄最小字級") or th.get("appendix_min_font_pt", 9)
+    rules = wording.load_rules(deck_dir=deck_dir)
     issues, hits = [], []
     rows = []
     for i, (m, is_appx) in enumerate(zip(ms, appx), 1):
@@ -161,14 +226,15 @@ def run_check(path, ghostdeck, appendix_from):
                 probs.append("字數 {} 偏少（下限 {}）".format(m["chars"], th["body_min_chars"]))
             if m["chars"] > th["body_max_chars"]:
                 probs.append("字數 {} 偏多（上限 {}），考慮移到附錄".format(m["chars"], th["body_max_chars"]))
-            if m["elements"] < th["body_min_elements"]:
+            if m["elements"] < th["body_min_elements"] and not m["has_block"]:
                 probs.append("內容元素 {} 個偏少".format(m["elements"]))
             if m["elements"] > th["body_max_elements"]:
                 probs.append("內容元素 {} 個偏多".format(m["elements"]))
             if m["text_area_ratio"] < th["body_min_text_area_ratio"]:
                 probs.append("內容面積占比 {:.0%} 偏低，版面可能太空".format(m["text_area_ratio"]))
-        if m["min_font"] is not None and m["min_font"] < th["min_font_pt"]:
-            probs.append("最小字級 {:.0f}pt 低於 {}pt".format(m["min_font"], th["min_font_pt"]))
+        limit = appx_font if is_appx else th["min_font_pt"]
+        if m["min_font"] is not None and m["min_font"] < limit:
+            probs.append("最小字級 {:g}pt 低於 {:g}pt".format(m["min_font"], limit))
         if probs:
             issues.append((tag, m["title"], probs))
         hits += wording.check_text(m["all_text"], rules, tag)
@@ -176,21 +242,42 @@ def run_check(path, ghostdeck, appendix_from):
 
     out = ["# 簡報檢查結果：{}".format(os.path.basename(path)), ""]
     if not th.get("_calibrated"):
-        out.append("> 門檻尚未校準，數字僅供參考。請用 --calibrate 以滿意的簡報算出門檻。")
-        out.append("")
+        out.insert(0, "> 門檻尚未校準，僅供參考（校準方式：check_deck.py --calibrate）")
     out.append("| 頁 | 類別 | 標題 | 字數 | 元素 | 面積占比 | 最小字級 |")
     out.append("|---|---|---|---|---|---|---|")
     for i, kind, m in rows:
         out.append("| {} | {} | {} | {} | {} | {:.0%} | {} |".format(
-            i, kind, m["title"][:30].replace("|", "｜"), m["chars"], m["elements"],
-            m["text_area_ratio"], "-" if m["min_font"] is None else "{:.0f}".format(m["min_font"])))
+            i, kind, " ".join(m["title"].split()).replace("|", "｜"), m["chars"], m["elements"],
+            m["text_area_ratio"], "-" if m["min_font"] is None else "{:g}".format(m["min_font"])))
     out += ["", "## 密度問題（{} 頁）".format(len(issues))]
     for tag, title, probs in issues:
-        out.append("- {}「{}」：{}".format(tag, title[:30], "；".join(probs)))
+        out.append("- {}：{}".format(page_label(int(tag[1:-1]), title), "；".join(probs)))
+
+    bad = bool(issues)
+    values = deck_brief.items(brief, deck_brief.FORBIDDEN)
+    if values is None:
+        out += ["", "## 禁用字詞", "（brief.md 沒有「簡報不得出現的字詞」段落，略過）"]
+    else:
+        frules, ferrors = deck_brief.compile_items(values)
+        fhits = pc.scan_forbidden(prs, frules)
+        out += ["", "## 禁用字詞（{} 處命中，檢查 {} 項）".format(len(fhits), len(frules))]
+        out += ["- 設定錯誤：" + e for e in ferrors] + pc.format_forbidden(fhits)
+        bad = bad or bool(fhits or ferrors)
+    refs = check_page_refs(prs, pages, appx)
+    if refs:
+        out += ["", "## 頁面引用（{} 處）".format(len(refs))] + ["- " + r for r in refs]
+        bad = True
+    if pages:
+        if len(pages) != len(ms):
+            out += ["", "## 頁數", "- 成品 {} 頁，ghostdeck.md {} 頁，頁數不一致，附錄判斷與時間分配可能不準".format(
+                len(ms), len(pages))]
+        agenda = next((m["all_text"].splitlines()[1:] for m in ms if deck_timing.AGENDA_TITLE.search(m["title"])), None)
+        out += [""] + deck_timing.report(*deck_timing.check(
+            read(os.path.join(deck_dir, "storyline.md")), brief, pages, th, agenda))
     out += ["", "## " + wording.format_hits(hits)]
     out += ["## 標題串讀（正文）", ""]
     out.append("".join(m["title"].rstrip("。") + "。" for _, kind, m in rows if kind == "正文" and m["title"]))
-    return "\n".join(out) + "\n", bool(issues)
+    return "\n".join(out) + "\n", bad
 
 
 def pct(values, q):

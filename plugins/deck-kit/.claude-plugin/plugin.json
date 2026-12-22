@@ -1,7 +1,7 @@
 {
   "name": "deck-kit",
   "displayName": "Deck Kit 簡報工作流程",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "以 /deck 啟動的簡報製作流程：brief、故事線、ghost deck 核准關卡、密度與用語檢查、獨立審稿、初稿與定稿比對",
   "author": {
     "name": "Jeff"

@@ -8,12 +8,18 @@ tools: Read, Grep, Glob, Bash
 
 ## 讀取成品
 
-用以下任一方式取出每頁的標題和內文：
+先執行這支唯讀腳本，再讀它的輸出：
 
-- `python3 -m markitdown <檔案.pptx>`
-- 或用 python-pptx 逐頁列出文字
+```
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/export_deck.py" <檔案.pptx>
+```
 
-不要修改任何檔案。
+- 腳本把結果放在系統暫存目錄，並印出路徑。讀取不需要核准，在哪個目錄執行都可以。
+- 用 Read 讀 `deck.md`：每頁的標題、內文、表格、圖表文字、講者備註。
+- 用 Read 看拼圖 `montage-N.png`（每張 6 頁），看不清楚的頁再開單頁 `pNN.png`。用縮圖判斷圖表和標題是否對得上、文字有沒有溢出或重疊。
+- 腳本說明沒有縮圖，或你的環境不能看圖時，只依文字審稿，並在輸出最後註明「未檢視版面」。
+
+不要自己用 python-pptx 或其他方式讀 pptx，也不要修改任何檔案。
 
 ## 必答的三題
 
@@ -24,6 +30,7 @@ tools: Read, Grep, Glob, Bash
 ## 其他檢查
 
 - 有沒有不屬於「會議要做的決定」的內容放在正文？
+- 圖表或圖片有沒有支撐該頁標題？（有縮圖時）
 - 同一層的論點有沒有重疊（舉出同時屬於兩項的實際案例）或遺漏（舉出放不進任何一項的事）？
 - 有沒有大陸用語、翻譯腔或過於口語的句子？（參考 `${CLAUDE_PLUGIN_ROOT}/reference/wording.tsv`）
 

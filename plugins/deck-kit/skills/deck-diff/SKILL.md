@@ -1,6 +1,6 @@
 ---
 name: deck-diff
-description: 比對 AI 初稿與使用者定稿，整理修正紀錄，建議要回寫到用語對照表、版型庫或 skill 的條目。
+description: 比對 AI 初稿與使用者定稿，整理修正紀錄，建議要回寫到用語對照表、圖表內容清單或 skill 的條目。
 argument-hint: "<初稿.pptx> <定稿.pptx>"
 disable-model-invocation: true
 allowed-tools: Bash(sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" *)
@@ -10,7 +10,7 @@ allowed-tools: Bash(sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" *)
 
 參數：$ARGUMENTS
 
-目的是記錄使用者改了什麼，讓用語對照表、版型庫和 skill 從使用者的實際修正累積，而不是由 AI 一次寫滿。
+目的是記錄使用者改了什麼，讓用語對照表、圖表內容清單和 skill 從使用者的實際修正累積，而不是由 AI 一次寫滿。
 
 ## 步驟
 
@@ -27,7 +27,7 @@ allowed-tools: Bash(sh "${CLAUDE_PLUGIN_ROOT}/scripts/py.sh" *)
 4. 在簡報資料夾寫 `修正紀錄.md`：日期、兩個檔名、四類修改的條列，每條附上初稿與定稿原文。
 5. 從修正紀錄整理回寫建議，交給使用者逐條決定：
    - **用語對照表**：可以通用的替換，寫成可直接貼進 `reference/wording.tsv` 的一列（類別、樣式、建議、說明，以 Tab 分隔）。只出現一次、或只適用這份簡報的替換，不要建議。
-   - **版型庫**：使用者重做版面的頁，描述用了什麼版型、必填內容是什麼。
+   - **圖表內容清單**：使用者重做版面的頁，描述用了什麼圖表類型、必填內容是什麼，供 `reference/chart-content.md` 增修。
    - **密度門檻**：多頁出現同一方向的密度修改時，建議調整 `reference/thresholds.json` 的哪個值。
    - **skill**：同類論點或結構修改反覆出現時，建議在哪個模組加哪一句規則。
 6. 使用者選定的條目，記在 `修正紀錄.md` 的「已採納」段落。plugin 安裝後的檔案是唯讀快取，不要直接修改；請使用者（或 plugin 維護者）在 plugin 的 Git repo 修改後推送新版本。
