@@ -57,8 +57,18 @@ dl{margin:0;display:grid;gap:2px}dt{color:var(--dim);font-size:13.5px}dd{margin:
 .lines{background:var(--panel);border-radius:8px;padding:14px}
 .lines button{display:block;width:100%;text-align:start;border:0;background:none;padding:3px 8px;min-height:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .lines button{white-space:pre-wrap}.lines button:hover{background:var(--soft)}.lines button.h{font-weight:700;margin-top:10px}.lines button.on{outline:2px solid var(--red)}
+.md,.log .md{white-space:normal;overflow-wrap:anywhere}.md>*{margin:0 0 9px}.md>:last-child{margin-bottom:0}.md>:first-child{margin-top:0}
+.md h4{font-size:15.5px;line-height:1.45;margin-top:14px}.md .h1{font-size:18px}.md .h2{font-size:16.5px}
+.md ul,.md ol{padding-inline-start:1.5em}.md li{margin:3px 0}.md li>ul,.md li>ol{margin:3px 0}
+code{font:.9em/1.5 ui-monospace,Menlo,Consolas,monospace;background:var(--soft);border-radius:4px;padding:1px 5px;overflow-wrap:anywhere}
+.md pre{background:var(--soft);border-radius:6px;padding:10px 12px;overflow:auto}.md pre code{padding:0;background:none;overflow-wrap:normal}
+.md blockquote{border-inline-start:3px solid var(--line);padding-inline-start:12px;color:var(--dim)}.md hr{border:0;border-top:1px solid var(--line)}
+.md .table{overflow:auto}.md table{border-collapse:collapse;font-size:.94em}.md th,.md td{border:1px solid var(--line);padding:5px 9px;text-align:start;vertical-align:top}.md th{background:var(--soft)}
+a{color:inherit}button[aria-pressed=true] code,.stage code{background:none;padding:0}
+.lines .item{display:flex;gap:7px;width:auto}.lines .cells{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:12px;border-bottom:1px solid var(--line);border-radius:0}.lines .quote{color:var(--dim)}
 #permit:empty,#say:empty{display:none}
 #permit{position:fixed;inset:auto 20px 20px auto;width:min(520px,calc(100vw - 40px));background:var(--panel);border:2px solid var(--red);border-radius:10px;padding:16px;display:grid;gap:10px;box-shadow:0 8px 30px #0005;z-index:5}
 #permit pre{margin:0;background:var(--soft);padding:10px;border-radius:6px;max-height:200px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px}
 #say{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--on);padding:9px 16px;border-radius:6px;max-width:80vw;z-index:9}
 @media(max-width:1050px){.rev{grid-template-columns:minmax(0,1fr) 320px}.pages{grid-column:1/-1;grid-auto-flow:column;grid-auto-columns:150px;max-height:none}}
+#note[open] summary{margin-bottom:8px}

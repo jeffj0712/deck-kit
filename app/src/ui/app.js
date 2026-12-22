@@ -110,7 +110,7 @@ function drawChat() {
 function drawLog(force) {
   const sc = $('scroll'); if (!sc) return
   const end = force || sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60, d = S.deck
-  $('log').innerHTML = d.log.map(l => `<div class="${esc(l.kind)}">${esc(l.text)}</div>`).join('') + (d.running ? '<div class="info">AI 正在處理</div>' : d.pending ? `<div class="row"><button class="go" data-a="pending">${d.pending.type === 'questions' ? '前往回答問題' : '前往審稿'}</button></div>` : '')
+  $('log').innerHTML = d.log.map(l => `<div class="${esc(l.kind)}${l.kind === 'ai' ? ' md' : ''}">${l.kind === 'ai' ? md.block(l.text) : esc(l.text)}</div>`).join('') + (d.running ? '<div class="info">AI 正在處理</div>' : d.pending ? `<div class="row"><button class="go" data-a="pending">${d.pending.type === 'questions' ? '前往回答問題' : '前往審稿'}</button></div>` : '')
   if (end) sc.scrollTop = sc.scrollHeight
 }
 
@@ -121,8 +121,8 @@ const hasAns = q => { const v = ans.v[q.id]; return Array.isArray(v) ? v.length 
 function questionCard(q, i, skip) {
   const v = ans.v[q.id], opts = [...(q.options || []), ...(skip ? ['待補'] : [])]
   const own = (Array.isArray(v) ? v : [v]).find(x => x && !opts.includes(x)) || ''
-  return `<div class="card grid" data-q="${i}"><div class="split"><h3 id="q${i}">${esc(q.question)}</h3><span class="tag"></span></div>${q.basis ? `<p class="dim">${esc(q.basis)}</p>` : ''}
-    ${opts.length ? `<div class="row" role="group" aria-labelledby="q${i}">${opts.map(o => `<button data-v="${esc(o)}">${o === '待補' ? '先標待補' : esc(o)}</button>`).join('')}</div>` : ''}<textarea rows="1" aria-label="自己寫：${esc(q.question)}" placeholder="${q.multi ? '可複選，也可以自己寫' : opts.length ? '或自己寫答案' : '寫下你的回答'}">${esc(own)}</textarea></div>`
+  return `<div class="card grid" data-q="${i}"><div class="split"><h3 id="q${i}">${md.inline(q.question)}</h3><span class="tag"></span></div>${q.basis ? `<div class="dim md">${md.block(q.basis)}</div>` : ''}
+    ${opts.length ? `<div class="row" role="group" aria-labelledby="q${i}">${opts.map(o => `<button data-v="${esc(o)}">${o === '待補' ? '先標待補' : md.inline(o, { links: false })}</button>`).join('')}</div>` : ''}<textarea rows="1" aria-label="自己寫：${esc(q.question)}" placeholder="${q.multi ? '可複選，也可以自己寫' : opts.length ? '或自己寫答案' : '寫下你的回答'}">${esc(own)}</textarea></div>`
 }
 function markQ() {
   const p = S.deck.pending, has = hasAns; if (!p?.questions) return
@@ -150,8 +150,8 @@ function setAnswer(card, v, fromText) {
 // ---- 問答紀錄 ----
 function drawQA() {
   const l = [...S.deck.qa].reverse()
-  $('main').innerHTML = `<div class="grid narrow">${l.map(e => `<section class="card grid"><div class="split"><h3>${esc([e.stage, e.title].filter(Boolean).join('：'))}</h3><span class="dim">${when(e.at)}</span></div>${e.agreed ? `<p class="dim">同時同意了${esc(e.agreed)}</p>` : ''}
-    <dl>${e.items.map(i => `<dt>${esc(i.q)}</dt><dd class="pre ${i.a ? '' : 'dim'}">${esc(i.a || '沒有回答')}</dd>`).join('')}${e.extra ? `<dt>其他補充</dt><dd class="pre">${esc(e.extra)}</dd>` : ''}</dl></section>`).join('') || '<div class="card">還沒有問答紀錄。回答過的問題會依時間列在這裡。</div>'}</div>`
+  $('main').innerHTML = `<div class="grid narrow">${l.map(e => `<section class="card grid"><div class="split"><h3>${md.inline([e.stage, e.title].filter(Boolean).join('：'))}</h3><span class="dim">${when(e.at)}</span></div>${e.agreed ? `<p class="dim">同時同意了${esc(e.agreed)}</p>` : ''}
+    <dl>${e.items.map(i => `<dt>${md.inline(i.q)}</dt><dd class="pre ${i.a ? '' : 'dim'}">${esc(i.a || '沒有回答')}</dd>`).join('')}${e.extra ? `<dt>其他補充</dt><dd class="pre">${esc(e.extra)}</dd>` : ''}</dl></section>`).join('') || '<div class="card">還沒有問答紀錄。回答過的問題會依時間列在這裡。</div>'}</div>`
 }
 
 // ---- 回答與審稿 ----
@@ -203,8 +203,8 @@ function panel(wide) {
   if (p) loadAns(p)
   const n = p?.questions?.length
   return `<aside class="panel ${wide ? 'wide' : ''}"><div class="scroll" id="pscroll"><div id="edit"></div>
-    ${p?.note ? `<details class="card" id="note" ${R.shut ? '' : 'open'}><summary>AI 的說明</summary><p class="pre">${esc(p.note)}</p></details>` : ''}
-    ${p ? `<section class="asks" aria-label="回答 AI">${n ? `<div class="split"><h3>${esc(p.title || '請回答這些問題')}</h3><span class="dim" id="qn"></span></div>` : ''}${(p.questions || []).map((q, i) => questionCard(q, i, p.type === 'questions')).join('')}<label class="card">${n ? '其他補充（選填）' : '回覆 AI（選填）'}<textarea id="reply" rows="1" placeholder="不屬於特定題目或頁面的意見">${esc(ans.v._reply || '')}</textarea></label></section>` : ''}
+    ${p?.note ? `<details class="card" id="note" ${R.shut ? '' : 'open'}><summary>AI 的說明</summary><div class="md">${md.block(p.note)}</div></details>` : ''}
+    ${p ? `<section class="asks" aria-label="回答 AI">${n ? `<div class="split"><h3>${md.inline(p.title || '請回答這些問題')}</h3><span class="dim" id="qn"></span></div>` : ''}${(p.questions || []).map((q, i) => questionCard(q, i, p.type === 'questions')).join('')}<label class="card">${n ? '其他補充（選填）' : '回覆 AI（選填）'}<textarea id="reply" rows="1" placeholder="不屬於特定題目或頁面的意見">${esc(ans.v._reply || '')}</textarea></label></section>` : ''}
     <div class="grid" id="list"></div></div><div class="card grid" id="done"></div></aside>`
 }
 // 重畫會換掉整個畫面：記住捲動位置，換頁後停在原處
@@ -240,15 +240,15 @@ function paintReview() {
   const isMore = t => /\.pptx$/i.test(t[0]) && t[0] !== main?.path, more = ts.filter(isMore), tabs = ts.filter(t => !isMore(t))
   const pick = `<div class="row" style="margin-bottom:14px">${tabs.map(t => `<button data-target="${esc(t[0])}" aria-pressed="${t[0] === R.target}">${esc(t[1])}</button>`).join('')}${more.length ? `<select id="more" aria-label="其他 pptx"><option value="">其他 pptx（${more.length}）</option>${more.map(t => `<option value="${esc(t[0])}" ${t[0] === R.target ? 'selected' : ''}>${esc(t[1])}</option>`).join('')}</select>` : ''}${isDeck() ? '<button data-a="openpptx" class="link">用 PowerPoint 開啟</button>' : ''}${more.some(t => t[0] === R.target) ? '<button data-a="archive" class="link">收進「舊版」資料夾</button>' : ''}${isDeck() ? versionPick() : ''}</div>`
   if (LINES[R.target]) {
-    $('main').innerHTML = pick + `<div class="rev text"><div class="lines" id="lines">${S.deck.files[R.target].split(/\r?\n/).map((l, i) => l.trim() ? `<button data-line="${i}" class="${/^#/.test(l) ? 'h' : ''}">${esc(l.replace(/^#+\s*/, ''))}</button>` : '').join('')}</div>${panel()}</div>`
+    $('main').innerHTML = pick + `<div class="rev text"><div class="lines" id="lines">${S.deck.files[R.target].split(/\r?\n/).map((l, i) => { const x = md.line(l); return x ? `<button data-line="${i}" class="${x.cls}" style="margin-inline-start:${x.indent * 18}px">${x.html}</button>` : '' }).join('')}</div>${panel()}</div>`
   } else {
     const sl = slides(), d = R.data[shown()]
     if (!sl.length) { $('main').innerHTML = pick + `<div class="rev text"><div class="card">${d?.loading ? '正在產生投影片畫面' : '讀不到這份簡報。'}</div>${panel()}</div>`; drawList(); markQ(); return }
     R.page = Math.min(R.page, sl.length - 1); (seen[shown()] ||= new Set()).add(sl[R.page].page)
     const s = sl[R.page]
-    $('main').innerHTML = pick + `<div class="rev"><div class="pages" data-target="${esc(shown())}">${sl.map((p, i) => { const n = ver ? 0 : cs().filter(c => c.page === p.page).length; return `<button data-page="${i}" aria-current="${i === R.page}"><b>P${p.page} ${p.tag}<em>${n ? n + ' 則' : ''}</em></b>${esc(p.title.slice(0, 40))}<span class="dim">${seen[shown()].has(p.page) ? '已看過' : '未看'}</span></button>` }).join('')}</div>
-      <div class="grid"><div class="stage" id="stage" style="aspect-ratio:${isDeck() ? d.ratio : 16 / 9}">${s.image ? `<img src="${s.image}" alt="">` : ''}${s.shapes.map((x, i) => `<button class="el ${x.cls}" data-el="${i}" aria-label="評論：${esc(x.name + ' ' + (x.text || ''))}" style="left:${x.box[0]}%;top:${x.box[1]}%;width:${x.box[2]}%;height:${x.box[3]}%">${s.image ? '' : esc(x.text || x.name)}</button>`).join('')}</div>
-      <p class="dim">${ver ? '這是舊版，只能查看。' : '拖曳圈出區域，或點一下物件，再寫評語。'}${s.note ? '備註：' + esc(s.note) : ''}</p>${d?.message ? `<p class="dim">${esc(d.message)}</p>` : ''}</div>${panel()}</div>`
+    $('main').innerHTML = pick + `<div class="rev"><div class="pages" data-target="${esc(shown())}">${sl.map((p, i) => { const n = ver ? 0 : cs().filter(c => c.page === p.page).length; return `<button data-page="${i}" aria-current="${i === R.page}"><b>P${p.page} ${p.tag}<em>${n ? n + ' 則' : ''}</em></b>${esc((R.target === 'ghostdeck' ? md.plain(p.title) : p.title).slice(0, 40))}<span class="dim">${seen[shown()].has(p.page) ? '已看過' : '未看'}</span></button>` }).join('')}</div>
+      <div class="grid"><div class="stage" id="stage" style="aspect-ratio:${isDeck() ? d.ratio : 16 / 9}">${s.image ? `<img src="${s.image}" alt="">` : ''}${s.shapes.map((x, i) => `<button class="el ${x.cls}" data-el="${i}" aria-label="評論：${esc(x.name + ' ' + (x.text || ''))}" style="left:${x.box[0]}%;top:${x.box[1]}%;width:${x.box[2]}%;height:${x.box[3]}%">${s.image ? '' : R.target === 'ghostdeck' ? md.inline(x.text || x.name, { links: false }) : esc(x.text || x.name)}</button>`).join('')}</div>
+      <p class="dim">${ver ? '這是舊版，只能查看。' : '拖曳圈出區域，或點一下物件，再寫評語。'}${s.note ? '備註：' + md.inline(s.note) : ''}</p>${d?.message ? `<p class="dim">${esc(d.message)}</p>` : ''}</div>${panel()}</div>`
     marks()
   }
   drawEdit(); drawList()
