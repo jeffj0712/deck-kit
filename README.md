@@ -13,7 +13,7 @@ brief → 故事線 → ghost deck →【你親自核准】→ 樣板頁 → 量
 | 操作方式 | 逐題回答、在投影片上圈選寫評語、按鈕核准 | 在 Claude Code 對話中輸入指令 |
 | 需要 | Claude API key，或公司提供的服務網址與 API key | Claude Code |
 | 核准 ghost deck | 按「核准 ghost deck」 | 輸入 `/approve-ghost` |
-| 說明 | [桌面應用的 README](https://github.com/jeffj0712/deck-kit/blob/app/desktop/app/README.md)（在 `app/desktop` 分支） | 以下各節 |
+| 說明 | [`app/README.md`](app/README.md) | 以下各節 |
 
 兩者使用同一套流程規則與檢查腳本。核准紀錄分開保存：在 plugin 核准過的 ghost deck，改用桌面應用時要重新核准。
 
@@ -148,6 +148,7 @@ claude plugin validate .
 ## 結構
 
 ```
+app/                                 桌面應用，說明見 app/README.md
 .claude-plugin/marketplace.json      marketplace 定義
 plugins/deck-kit/
 ├── .claude-plugin/plugin.json
