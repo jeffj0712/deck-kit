@@ -1,6 +1,7 @@
 // AI 引擎：以 Claude Agent SDK 執行 deck-kit，並把提問、審稿、權限要求轉成介面事件。
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { query, tool, createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk'
@@ -40,6 +41,12 @@ function real(p) {
   }
 }
 const within = (p, root) => { const a = real(p), b = real(root); return a === b || a.startsWith(b + path.sep) }
+
+/** 縮圖與審稿匯出的暫存資料夾（render_deck.py、export_deck.py 建立）。先還原連結再比對，避免借連結讀到別處。 */
+export function isRenderOutput(p, tmp = os.tmpdir()) {
+  const [dir, ...rest] = path.relative(real(tmp), real(p)).split(path.sep)
+  return /^deck-kit-(render|review)-\w+$/.test(dir) && rest.length > 0
+}
 
 /** deck-kit 自己的檢查腳本，只讀不改，不必每次詢問。含任何 shell 特殊字元就照常詢問。 */
 export function isCheckScript(cmd, pluginDir) {
@@ -131,6 +138,7 @@ export class Engine extends EventEmitter {
     if (name.startsWith('mcp__deck__')) return allow
     const p = input.file_path || input.notebook_path || input.path
     if (READ_TOOLS.has(name) && (!p || within(path.resolve(this.deck.dir, p), this.deck.dir) || within(p, this.deck.pluginDir))) return allow
+    if (name === 'Read' && p && isRenderOutput(path.resolve(this.deck.dir, p))) return allow
     if (WRITE_TOOLS.has(name) && p && within(path.resolve(this.deck.dir, p), this.deck.dir)
       && !path.relative(real(this.deck.dir), real(path.resolve(this.deck.dir, p))).split(path.sep).includes('.claude')) return allow
     const shell = name === 'Bash' || name === 'PowerShell'

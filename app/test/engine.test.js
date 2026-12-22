@@ -7,7 +7,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mock } from './mock-api.js'
 import { Deck } from '../src/deck.js'
-import { Engine, answersMessage, commentsMessage, isCheckScript, noteQuestions, reviewReply } from '../src/engine.js'
+import { Engine, answersMessage, commentsMessage, isCheckScript, isRenderOutput, noteQuestions, reviewReply } from '../src/engine.js'
 import { buildEnv } from '../src/connection.js'
 
 const app = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -105,4 +105,27 @@ test('審閱時的問題可以逐題回答，寫在說明裡的編號問句也�
   await engine.send(text)
   assert.deepEqual(engine.store.pending.questions, q)
   assert.deepEqual(noteQuestions(undefined), [])
+})
+
+test('讀取縮圖暫存資料夾不必詢問，其他位置與寫入照常詢問', async t => {
+  const { dir, engine } = await setup(t, [])
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'deck-kit-render-')), other = fs.mkdtempSync(path.join(os.tmpdir(), 'other-'))
+  t.after(() => { for (const d of [out, other]) fs.rmSync(d, { recursive: true, force: true }) })
+  fs.writeFileSync(path.join(out, 'p02.png'), 'x'); fs.writeFileSync(path.join(other, 'a.png'), 'x')
+  fs.symlinkSync(path.join(other, 'a.png'), path.join(out, 'link.png'))
+  const asked = async (name, file) => {
+    const r = engine.canUse(name, { file_path: file }, {}), n = engine.permissions.size
+    for (const p of engine.permissions.values()) p.done(false)
+    await r; return n === 1
+  }
+  assert.equal(await asked('Read', path.join(out, 'p02.png')), false)
+  assert.equal(await asked('Read', path.join(dir, 'a.md')), false)
+  assert.equal(await asked('Write', path.join(out, 'p02.png')), true)
+  assert.equal(await asked('Read', path.join(other, 'a.png')), true)
+  assert.equal(await asked('Read', path.join(out, 'link.png')), true)
+  assert.equal(await asked('Read', path.join(out, '..', path.basename(other), 'a.png')), true)
+  // macOS 的暫存路徑是連結（/var 指向 /private/var），兩種寫法都要認得
+  const alias = path.join(other, 'tmp'); fs.symlinkSync(os.tmpdir(), alias)
+  assert.equal(isRenderOutput(path.join(alias, path.basename(out), 'p02.png')), true)
+  assert.equal(isRenderOutput(path.join(out, 'p02.png'), alias), true)
 })
