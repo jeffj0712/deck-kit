@@ -15,7 +15,7 @@ npm install
 npm start
 ```
 
-第一次 `npm start` 會先下載 Electron，需要等一下。已經有這個 repo 時，改用 `git fetch && git switch app/desktop`，再執行上面最後三行。
+第一次 `npm start` 會先下載 Electron，需要等一下。已經有這個 repo 時，先執行 `git fetch && git switch app/desktop`，再到 `app` 資料夾執行 `npm install` 與 `npm start`。
 
 更新到最新版：先關閉應用，在 `deck-kit/app` 執行：
 
