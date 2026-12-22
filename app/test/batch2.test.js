@@ -10,6 +10,7 @@ import { mock } from './mock-api.js'
 import { Deck, splitLine } from '../src/deck.js'
 import { Engine, addText, commentsMessage, isCheckScript, keepsAsIs } from '../src/engine.js'
 import { buildEnv } from '../src/connection.js'
+import { reaches, scriptsIn } from '../src/command.js'
 import { message } from '../src/notify.js'
 import { whole } from '../src/edits.js'
 import { QA } from '../src/qa.js'
@@ -120,4 +121,17 @@ test('應用產生的製作版與 AI 初稿不算素材；舊 pptx 成為工作�
 test('只寫到一半的 pptx 不當成一份內容，再小也一樣', () => {
   const end = Buffer.concat([Buffer.from('PK\x05\x06'), Buffer.alloc(18)]), body = n => Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.alloc(n)])
   for (const n of [400, 90000]) { assert.equal(whole(body(n)), false); assert.equal(whole(Buffer.concat([body(n), end])), true) }
+})
+
+test('簡報資料夾含空格、中文或括號時，不誤報成資料夾外；真的在外面仍會提示', t => {
+  const base = folder(t)
+  for (const name of ['ptt tutorial/簡報製作教學', '月報 (終稿)/a & b', '一般']) {
+    const dir = path.join(base, name), plugin = path.join(base, 'deck kit/plugins/deck-kit'), S = path.join(plugin, 'scripts'), esc = dir.replace(/[ ()&]/g, '\\$&')
+    fs.mkdirSync(dir, { recursive: true }); fs.mkdirSync(S, { recursive: true })
+    const look = c => reaches(c, scriptsIn(c, dir, plugin), dir, [plugin]).paths
+    const jeff = `cd "${dir}" && S="${S}"\ncp 簡報.pptx 簡報_AI初稿.pptx\nsh "$S/py.sh" "$S/finalize_deck.py" 簡報.pptx --edition 製作版 --write 2>&1 | tail -5\nsh $S/py.sh $S/check_deck.py 簡報_製作版.pptx --ghostdeck ghostdeck.md 2>&1 | grep -E "密度問題|引用" -A2 | head`
+    for (const c of [jeff, `cd '${dir}' && ls`, `cd ${esc} && ls`, `cat "${dir}/子 目錄/a.md"`, `cat ${esc}/a.md`, `sh "${S}/py.sh" x`]) assert.deepEqual(look(c), [], c)
+    for (const c of [`cat "${dir}/../x.md"`, `cat "${dir}/子 目錄/../../../x.md"`, `ls "${path.dirname(dir)}"`, `cat "${dir}2/a"`, `cd "${dir}" && cat /etc/hosts`, `sh -c 'cat "${dir}/a" /etc/hosts'`, `cat "${S}/../../../../x"`]) assert.ok(look(c).length, c)
+    if (name.includes(' ')) assert.ok(look(`cat ${dir}/a.md`).length) // 沒有引號時，shell 會在空格切開
+  }
 })

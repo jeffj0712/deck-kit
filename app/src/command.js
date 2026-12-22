@@ -53,8 +53,16 @@ export function reaches(cmd, scripts, dir, allowed = []) {
     if (ok.some(o => inside(p, o)) || roots.some(r => inside(real(p), r) || inside(p, r)) || /[\\/]deck-kit-(render|review)-\w+/.test(p)) return
     hits.add(raw)
   }
+  // 簡報資料夾與 deck-kit 的完整路徑先換成「.」。路徑含空格、括號時，後面依空格切開的比對才不會切到一半。
+  // 含特殊字元的路徑，只有放在引號裡或加了反斜線時才算；沒有這樣寫時，指令真的會碰到別的位置
+  const home = os.homedir(), known = [...new Set([dir, ...allowed].flatMap(r => [path.resolve(r), real(r)]))].sort((a, b) => b.length - a.length)
+    .flatMap(r => [r, ...(r.startsWith(home + path.sep) ? ['$HOME', '${HOME}'].map(h => h + r.slice(home.length)) : [])])
+  const quote = t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const hideOwn = text => known.reduce((t, r) => t.replace(new RegExp(`(["'])${quote(r)}(?=/[^"'\\n]*\\1|\\1)`, 'g'), '$1.')
+    .replace(new RegExp(`(^|[\\s=])${quote(r.replace(/[^\w\u0080-\uffff/.${}-]/g, '\\$&'))}(?=[/\\s;&|)]|$)`, 'g'), '$1.'), text)
   // shell 語法：指令本身與 .sh 腳本
-  const shell = text => {
+  const shell = raw => {
+    const text = hideOwn(raw)
     for (const m of text.matchAll(/(^|[\s"'=:(<>])((?:\/|~|\.\.|\$\{?HOME|[A-Za-z]:[\\/])[^\s"'`;|&<>(),]*|[^\s"'`;|&<>(),=]*\/\.\.(?:\/[^\s"'`;|&<>(),]*)?)/g)) {
       if (m[1] === ':' && m[2].startsWith('//')) continue // 網址
       if (/^\/+$/.test(m[2]) && /["']/.test(m[1]) && /[(,+]\s*$/.test(text.slice(0, m.index))) continue // 程式裡的分隔字元，例如 split('/')
