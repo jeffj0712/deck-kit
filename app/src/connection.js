@@ -65,6 +65,7 @@ export async function testConnection({ mode, baseUrl, apiKey, model }, fetchFn) 
     if (r.status === 200 && r.json?.type === 'message') return { ok: true, auth, message: `連線成功（模型 ${r.json.model || useModel}）`, warning }
     if (r.status === 401 || r.status === 403) continue
     if (r.status === 429) return { ok: true, auth, message: '金鑰有效，但目前達到用量上限。' + errText(r), warning }
+    if (r.status >= 500) return { ok: false, auth, message: `端點暫時異常（狀態 ${r.status}），請稍後再試。${errText(r)}` }
     if (looksAnthropic(r) || (r.status === 400 && /model/i.test(errText(r)))) {
       return { ok: false, auth, message: `端點有回應，但不接受這個請求：${errText(r) || '狀態 ' + r.status}。請確認模型名稱「${useModel}」。` }
     }

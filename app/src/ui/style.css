@@ -79,3 +79,7 @@ a{color:inherit}button[aria-pressed=true] code,.stage code{background:none;paddi
 .c em,.pages .dim em{font-style:normal;color:var(--red);font-weight:600}#last ol{margin:8px 0 0;padding-inline-start:1.4em;font-size:13.5px}#last .link{min-height:0;padding:0}
 .log .wait{opacity:.7}.log .wait b{display:block;font-size:12.5px}#result .row{margin-top:8px}
 #alerts{flex:none;max-height:30vh;overflow:auto;background:var(--panel);border-bottom:2px solid var(--red)}#alerts>div{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 20px}#alerts span{flex:1;min-width:260px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}.rev.compare{grid-template-columns:180px minmax(0,1fr)}.cmp{margin-bottom:14px}#cmpver{width:auto;max-width:420px}
+.stage.still,.still .el{cursor:default}.still .el:hover{outline:0}.el.diff{outline:2.5px solid #c8371e;outline-offset:1px}.lines .diff{background:light-dark(#fbe3de,#4a2018);border-radius:4px}.lines>div{padding:3px 8px;overflow-wrap:anywhere}.lines>div.h{font-weight:700;margin-top:10px}
+.tag.file{display:inline-flex;align-items:center;gap:4px}.tag.file .link{min-height:0;font-size:12.5px}.log em,.split em{font-style:normal;color:var(--red)}
+.deckrow>span{flex:1;min-width:0;overflow-wrap:anywhere}.deckrow>[data-open]{flex:0 0 26%;text-align:start;overflow-wrap:anywhere}

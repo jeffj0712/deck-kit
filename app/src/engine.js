@@ -95,7 +95,7 @@ export class Engine extends EventEmitter {
       if (Object.keys(kept).length) this.store.drafts[id] = kept
       delete this.store.drafts[old.id]
     }
-    this.store.pending = { id, ...p }; this.changed()
+    this.store.pending = { id, ...p }; this.store.done = false; this.changed()
   }
 
   tools() {
@@ -146,7 +146,7 @@ export class Engine extends EventEmitter {
     if (this.waiting && !/^mcp__deck__/.test(input.tool_name)) return deny('正在等使用者回覆，請結束這一輪。')
     if (WRITE_TOOLS.has(input.tool_name) || /^(Bash|PowerShell|Skill)$/.test(input.tool_name)) {
       const r = await this.deck.gate({ ...input, hook_event_name: 'PreToolUse' })
-      if (r.deny) return deny(r.deny)
+      if (r.deny) { this.mark(input.tool_use_id, '關卡擋下，未執行'); return deny(r.deny) }
       if (/^(Bash|PowerShell)$/.test(input.tool_name)) {
         if (!this.commands.size) this.watch()
         this.commands.add(input.tool_use_id)
@@ -174,6 +174,7 @@ export class Engine extends EventEmitter {
     return new Promise(resolve => {
       const done = (ok, all) => {
         if (!this.permissions.delete(id)) return
+        if (!ok) { this.mark(toolUseID, '你不同意，未執行'); this.denied = input.description || (shell ? cmd.slice(0, 80) : `${name} ${p || ''}`) }
         const same = !ok || JSON.stringify(look()) === JSON.stringify(scripts)
         if (ok && same && all && shell) this.autoRun = true
         if (shell && !(ok && same)) this.finished(toolUseID) // 沒有執行
@@ -195,7 +196,7 @@ export class Engine extends EventEmitter {
     const seen = this.store.pptxSeen || {}
     let edited = []
     try {
-      const now = this.deck.pptxTimes()
+      const now = this.deck.times()
       edited = Object.keys(now).filter(n => seen[n] && seen[n] !== now[n])
       const { saved, failed } = this.versions.saveAll(n => edited.includes(n) ? '你手動修改' : '原有檔案')
       for (const [n, v] of saved) if (edited.includes(n)) this.log('info', `你改過 ${n}，已存成第 ${v} 版`)
@@ -212,7 +213,7 @@ export class Engine extends EventEmitter {
    */
   watch() {
     if (this.deck.approved()) { this.base = null; return }
-    try { this.versions.saveAll('執行指令前'); this.base = this.deck.pptxFiles() } catch (e) { this.base = null; this.log('error', '無法檢查 pptx 是否經過核准：' + e.message) }
+    try { this.versions.saveAll('執行指令前', { pptxOnly: true }); this.base = this.deck.pptxFiles() } catch (e) { this.base = null; this.log('error', '無法檢查 pptx 是否經過核准：' + e.message) }
   }
   /** move 為 false 時分不清是不是使用者放的，只提醒。原有的檔案一律不動，由使用者決定要不要還原。 */
   guard(move) {
@@ -226,6 +227,8 @@ export class Engine extends EventEmitter {
       return alerts
     } catch (e) { this.log('error', '無法檢查 pptx 是否經過核准：' + e.message); return [] }
   }
+  /** 在對話紀錄標出這個動作的結果。 */
+  mark(id, state) { const l = id && this.store.log.findLast(x => x.id === id); if (l) l.state = state; else if (id) this.marks.set(id, state) }
   finished(id) { if (this.commands.delete(id) && !this.commands.size && !this.background) this.base = null }
   postTool(input) {
     if (!/^(Bash|PowerShell)$/.test(input.tool_name)) return {}
@@ -237,13 +240,17 @@ export class Engine extends EventEmitter {
   /**
    * content：字串，或 Messages API 的內容區塊陣列（含截圖）。
    * answers：這則訊息處理了畫面上的提問或審閱；一般訊息不會清掉它們。
-   * back：排隊後沒有送出時，要還給使用者的內容。start：真正開始執行時呼叫。
+   * back：沒有送出時，要還給使用者的內容。start：真正開始執行時呼叫。
+   * notes：這一輪的評語，和版本存在一起。final：使用者同意完稿後的最後一輪。
    */
-  async send(content, shown, { answers = false, back = null, start = null } = {}) {
+  async send(content, shown, { answers = false, back = null, start = null, notes = null, final = false } = {}) {
     if (answers) this.store.pending = null
-    if (this.running) { this.queue.push({ content, shown, back, start }); this.saveQueue(); return }
+    if (this.running) { this.queue.push({ content, shown, back, start, notes, final }); this.saveQueue(); return }
     this.running = true; this.waiting = false; this.stopped = false
     start?.()
+    const again = { content, shown, notes, final }
+    this.retry = null; this.denied = ''; this.marks = new Map()
+    this.store.halt = null; this.store.active = { back, again }
     if (shown) this.log('user', shown); else this.changed()
     content = this.keepEdits(content)
     if (this.store.pending) {
@@ -258,7 +265,8 @@ export class Engine extends EventEmitter {
       await finished // 保持輸入開啟，權限詢問與工具才能回應
     })()
     this.abort = new AbortController()
-    let sawResult = false
+    let sawResult = false, touched = false, fault = null // fault：這一輪失敗的原因，只報一次
+    const fail = x => { fault ||= {}; for (const k of ['status', 'error', 'text']) if (x[k] != null && x[k] !== '') fault[k] ??= x[k] }
     try {
       const q = query({
         prompt: input,
@@ -283,34 +291,50 @@ export class Engine extends EventEmitter {
         if (m.type === 'system' && m.subtype === 'init') {
           this.store.sessionId = m.session_id
           if (!m.plugins?.some(p => p.name === 'deck-kit')) throw new Error('deck-kit 沒有載入，為避免關卡失效已停止。')
+        } else if (m.type === 'system' && m.subtype === 'api_retry') {
+          this.retry = { attempt: m.attempt, max: m.max_retries, why: explain({ status: m.error_status, error: m.error }).title }
+          // 金鑰或權限有問題時，重試不會成功
+          if ([401, 403].includes(m.error_status)) { fail({ status: m.error_status, error: m.error }); this.abort.abort() }
+          this.emit('change')
+        } else if (m.type === 'assistant' && m.error) {
+          fail({ error: m.error, text: m.message.content.map(b => b.text || '').join('') })
         } else if (m.type === 'assistant' && !m.parent_tool_use_id) {
+          this.retry = null; touched = true; if (this.store.active) this.store.active.touched = true
           for (const b of m.message.content) {
-            if (b.type === 'text' && b.text.trim()) this.log(m.error ? 'error' : 'ai', b.text)
-            else if (b.type === 'tool_use' && !b.name.startsWith('mcp__deck__')) this.log('tool', describe(b, this.deck.dir))
+            if (b.type === 'text' && b.text.trim()) this.log('ai', b.text)
+            else if (b.type === 'tool_use' && !b.name.startsWith('mcp__deck__')) { this.log('tool', describe(b, this.deck.dir), { id: b.id, state: this.marks.get(b.id) }) }
           }
         } else if (m.type === 'user' && Array.isArray(m.message.content)) {
           for (const b of m.message.content) if (b.type === 'tool_result') this.finished(b.tool_use_id)
         } else if (m.type === 'result') {
           sawResult = true
           if (m.total_cost_usd) this.store.cost = m.total_cost_usd
-          if (m.is_error && !this.stopped) this.log('error', m.errors?.join('\n') || m.result || '執行中斷：' + m.subtype)
+          if (m.is_error) fail({ text: m.errors?.join('\n') || m.result || m.subtype })
           finish()
         }
       }
-      if (!sawResult && !this.stopped) this.log('error', 'AI 沒有完成這一輪就結束了。')
+      if (!sawResult) fail({ text: 'AI 沒有完成這一輪就結束了。' })
     } catch (e) {
-      if (!this.stopped) this.log('error', e.message)
+      fail({ text: e.message })
     } finally {
       finish()
       for (const p of [...this.permissions.values()]) p.done(false)
       if (this.commands.size || this.background) this.guard(false) // 指令中斷或在背景執行，分不清是誰改的
       try {
-        const { failed } = this.versions.saveAll(roundLabel(shown))
+        const { failed } = this.versions.saveAll(roundLabel(shown), { notes })
         if (failed.length) this.log('error', '無法存下版本：' + failed.join('；'))
-        this.store.pptxSeen = this.deck.pptxTimes()
+        this.store.pptxSeen = this.deck.times()
       } catch { /* 資料夾讀不到時沿用上次的紀錄 */ }
       this.running = false; this.waiting = false
-      if (this.stopped) this.log('info', '已停止。')
+      this.retry = null; this.store.active = null
+      if (/No conversation found/i.test(fault?.text)) this.store.sessionId = null // 對話紀錄不在這台電腦，重試時從檔案接續
+      const pending = this.store.pending, rest = touched ? (back?.pending && !pending ? { pending: back.pending } : null) : back
+      let halt = null
+      if (this.stopped) { this.log('info', '已停止。'); if (!pending) halt = { kind: 'stopped', title: '已停止，流程暫停在這裡。' } } else if (fault) { halt = { kind: 'error', ...explain(fault) }; this.log('error', halt.title + (halt.detail ? `\n${halt.detail}` : '')) } else if (final && !pending) this.store.done = true
+      else if (!pending && this.denied) halt = { kind: 'denied', title: `你不同意「${this.denied}」，流程暫停在這裡。`, what: this.denied }
+      else if (!pending && !this.store.done) halt = { kind: 'idle', title: 'AI 已回覆，但沒有提出下一步。' }
+      if (halt) this.store.halt = { ...halt, back: rest, again: touched || ['denied', 'idle'].includes(halt.kind) ? null : again }
+      if (fault && !this.stopped) this.returnQueue() // 接著送也會失敗，先還給使用者
       this.changed()
     }
     const next = this.queue.shift()
@@ -320,13 +344,24 @@ export class Engine extends EventEmitter {
   /** 排隊的內容也存檔，應用意外關閉時才能還給使用者。 */
   saveQueue() { this.store.queued = this.queue.map(q => q.back).filter(Boolean); this.changed() }
 
+  /** 從中斷的地方繼續。AI 還沒有收到的訊息重新送出，否則請它接著做。 */
+  resume() {
+    const h = this.store.halt; if (!h || this.running) return
+    if (h.again) return this.send(h.again.content, `重試：${String(h.again.shown || '').split('\n')[0]}`, { ...h.again, back: h.back })
+    const why = { denied: `使用者剛才不同意執行「${h.what}」。請說明為什麼需要，或改用其他方式。`, idle: '', error: '上一輪因為連線問題中斷。', stopped: '上一輪被使用者停止。', crashed: '上一輪執行到一半，應用就關閉了。' }[h.kind] || ''
+    return this.send(why + '請先確認目前的檔案狀態，再從中斷的地方繼續流程。需要使用者回答或審閱時，照規則呼叫工具。', '繼續', { back: h.back?.pending ? { pending: h.back.pending } : null })
+  }
+
+  returnQueue() {
+    const back = this.queue.map(q => q.back).filter(Boolean)
+    this.queue = []; this.store.queued = []
+    if (back.length) this.emit('returned', back)
+  }
+
   /** 停止這一輪。還沒送出的排隊內容用事件 'returned' 還給使用者。 */
   stop() {
     if (!this.running) return
-    const back = this.queue.map(q => q.back).filter(Boolean)
-    this.stopped = true; this.queue = []; this.store.queued = []
-    if (back.length) this.emit('returned', back)
-    this.abort.abort()
+    this.stopped = true; this.returnQueue(); this.abort.abort()
   }
 }
 
@@ -351,7 +386,29 @@ function describe(b, dir) {
 
 // ---- 把畫面上的操作轉成給 AI 的訊息 ----
 
-export const answerText = a => (Array.isArray(a) ? a.join('、') : String(a ?? '')).trim()
+/** 回答：{ p: 選的建議答案, t: 自己寫的 }。舊版存的是字串或陣列。 */
+export function answerText(a) {
+  if (Array.isArray(a)) return a.join('、').trim()
+  if (!a || typeof a !== 'object') return String(a ?? '').trim()
+  const p = (a.p || []).join('、'), t = String(a.t || '').trim()
+  return p && t ? `選擇：${p}。補充：${t}` : p || t
+}
+
+/** 把 API 的錯誤換成使用者看得懂的說明。action 為 settings 時，要到連線設定處理。 */
+export function explain({ status, error, text = '' }) {
+  status ||= +(/\b(?:API Error:?|status(?: code)?)\s*:?\s*(\d{3})\b/i.exec(text)?.[1] || 0)
+  const detail = String(text).trim().slice(0, 300), r = (title, action) => ({ title, detail, action })
+  if ([401, 403].includes(status) || /authentication_failed|oauth_org|account_on_hold|verification_required/.test(error)) return r(`金鑰被拒絕${status ? `（狀態 ${status}）` : ''}。請到連線設定確認金鑰，或向公司確認權限。`, 'settings')
+  if (error === 'model_not_found' || status === 404) return r('端點找不到這個模型。請到連線設定確認模型名稱與網址。', 'settings')
+  if (error === 'billing_error') return r('帳戶額度不足，請確認用量或付款設定。')
+  if (error === 'rate_limit' || status === 429) return r('目前達到用量上限，請稍後再試。')
+  if (/No conversation found/i.test(text)) return r('找不到先前的 AI 對話。按「重試」會依資料夾裡的檔案接續。')
+  if (/prompt is too long|context (?:window|length)|too many tokens/i.test(text)) return r('對話內容太長，AI 無法一次處理。')
+  if (status >= 500 || /overloaded|server_error/.test(error)) return r(`AI 端點暫時異常${status ? `（狀態 ${status}）` : ''}，請稍後再試。`)
+  if (error === 'invalid_request' || status === 400) return r('端點不接受這個請求，請確認模型名稱與端點是否支援 Claude 格式。', 'settings')
+  if (/ENOTFOUND|ECONN|ETIMEDOUT|fetch failed|connection error|network|certificate|unable to connect/i.test(text) || (error && !status)) return r('連不到 AI 端點，請確認網路、VPN 與網址。', 'settings')
+  return r('這一輪沒有完成。')
+}
 
 export function answersMessage(pending, answers) {
   const extra = answerText(answers[REPLY])

@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, net, safeStorage, shell, session } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { testConnection, buildEnv, isPlain, normalizeBase, WRAPPER } from './connection.js'
@@ -69,14 +69,53 @@ function checkSettings(s) {
   return { next, key }
 }
 
-// ---- 目前的簡報 ----
+// ---- 開啟中的簡報 ----
+// cur 是畫面上的那一份；其他還在執行的留在 decks，切換時不必停止
 let win, cur = null
+const decks = new Map()
+const running = () => [...decks.values()].filter(c => c.engine.running)
 const storeFile = dir => data('decks', createHash('sha256').update(dir).digest('hex').slice(0, 24) + '.json')
+
+/** 簡報資料夾裡的識別碼（.deck/app.json），改名或搬移後用來接回紀錄。 */
+const idFile = dir => path.join(dir, '.deck', 'app.json')
+const readId = dir => { const id = readJson(idFile(dir), {}).id; return /^[\w-]{8,64}$/.test(id || '') ? id : null }
+function writeId(dir, id) { try { fs.mkdirSync(path.dirname(idFile(dir)), { recursive: true }); fs.writeFileSync(idFile(dir), JSON.stringify({ id })) } catch { /* 唯讀資料夾：照常使用，只是改名後接不回來 */ } }
+
+/** 讀出這份簡報的紀錄。路徑對不到時，用識別碼找改名或搬移前的紀錄。 */
+function loadStore(dir) {
+  const f = storeFile(dir), id = readId(dir)
+  let store = readJson(f, null), from = null
+  if (!store && id) for (const n of fs.existsSync(data('decks')) ? fs.readdirSync(data('decks')) : []) {
+    const old = n.endsWith('.json') && readJson(data('decks', n), null)
+    if (old?.id !== id || !old.dir || fs.existsSync(old.dir)) continue // 原本的資料夾還在，表示這份是複本，另外記錄
+    store = old; from = old.dir
+    moveSession(store.sessionId, dir)
+    writeJson(f, { ...store, dir }); fs.rmSync(data('decks', n), { force: true })
+    break
+  }
+  store ||= {}
+  store.id ||= !id || readdirIds().has(id) ? randomUUID() : id
+  store.dir = dir
+  if (id !== store.id) writeId(dir, store.id)
+  return { store, from }
+}
+const readdirIds = () => new Set((fs.existsSync(data('decks')) ? fs.readdirSync(data('decks')) : []).filter(n => n.endsWith('.json')).map(n => readJson(data('decks', n), {}).id))
+/** AI 引擎依資料夾路徑存對話，搬移後要放到新路徑才接得上。 */
+function moveSession(sid, dir) {
+  const root = data('engine', 'projects'), slug = dir.replace(/[^a-zA-Z0-9]/g, '-')
+  if (!/^[\w-]+$/.test(sid || '') || slug.length > 200 || !fs.existsSync(root)) return
+  for (const d of fs.readdirSync(root)) {
+    const f = path.join(root, d, sid + '.jsonl')
+    if (d === slug || !fs.existsSync(f)) continue
+    fs.mkdirSync(path.join(root, slug), { recursive: true }); fs.copyFileSync(f, path.join(root, slug, sid + '.jsonl')); return
+  }
+}
 
 async function open(dir) {
   dir = fs.realpathSync(dir)
-  if (cur?.engine.running) { if (cur.dir === dir) return; throw new Error('目前的簡報還在執行，請先停止。') }
-  const store = readJson(storeFile(dir), {})
+  const prev = cur, leave = () => { if (prev && prev !== cur && !prev.engine.running) { prev.save(); decks.delete(prev.dir) } }
+  if (decks.has(dir)) { cur = decks.get(dir); leave(); remember(dir); await refresh(); return }
+  const { store, from } = loadStore(dir)
   if (store.pending?.type === 'review') store.pending.questions ||= noteQuestions(store.pending.note) // 舊版存下的審閱沒有題目
   const deck = new Deck({ dir, pluginDir, pyDir, env: toolEnv(), tmpDir: app.getPath('temp'), store })
   // 舊版只把核准存在簡報資料夾。已經在這個應用裡進行的簡報沿用一次，其他來源的紀錄要重新核准
@@ -85,59 +124,79 @@ async function open(dir) {
   const qa = new QA(dir)
   try { qa.recover(data('engine', 'projects'), store.sessionId) } catch { /* 找不回舊問答時照常開啟 */ }
   engine.toolDirs = [data('python')]
-  cur = { dir, deck, engine, store, qa, files: null, loaded: new Map() }
-  const me = cur
+  const me = cur = { dir, deck, engine, store, qa, files: null, loaded: new Map() }
+  decks.set(dir, me)
+  if (from) engine.log('info', `資料夾已從 ${from} 改名或搬移，已接續原本的紀錄。`)
   if (store.queued?.length) { putBack(me, store.queued); store.queued = [] } // 上次關閉時還在排隊的內容
+  if (store.active) { // 上次執行到一半就關閉
+    const { back, again, touched } = store.active
+    store.halt = { kind: 'crashed', title: '上次執行到一半就關閉了，流程暫停在這裡。', back: touched ? (back?.pending && !store.pending ? { pending: back.pending } : null) : back, again: touched ? null : again }
+    store.active = null
+  }
   me.save = () => { clearTimeout(me.timer); me.timer = null; writeJson(storeFile(dir), store) }
   engine.on('save', me.save)
   engine.on('returned', b => putBack(me, b))
-  engine.on('change', () => { if (cur === me) push() })
+  engine.on('change', () => push(me))
   engine.on('stderr', d => process.env.DECK_APP_DEBUG && process.stderr.write(d))
-  settings.recent = [dir, ...(settings.recent || []).filter(d => d !== dir)].slice(0, 12); saveSettings()
-  me.save(); await refresh()
+  leave(); remember(dir, from); me.save(); await refresh()
 }
-/** 把沒有送出的排隊內容放回原處：評語回清單、答案回題目、訊息回輸入欄。 */
-function putBack(c, list) {
-  const d = c.store.drafts ||= {}, n = { c: 0, a: 0, m: 0 }, say = t => { d.msg = [d.msg, t].filter(Boolean).join('\n'); n.m++ }
+function remember(dir, from) { settings.recent = [dir, ...(settings.recent || []).filter(d => d !== dir && d !== from)].slice(0, 12); saveSettings() }
+
+/** 把沒有送到 AI 的內容放回原處：評語回清單、答案回題目、訊息回輸入欄。 */
+function putBack(c, list, what = '排隊中的內容沒有送出') {
+  const d = c.store.drafts ||= {}, n = { c: 0, a: 0, m: 0, p: 0 }, say = t => { d.msg = [d.msg, t].filter(Boolean).join('\n'); n.m++ }
   for (const b of list) {
+    c.qa.remove(b.qa)
     for (const g of b.groups || []) { d[g.key] = [...g.comments, ...(d[g.key] || [])].map((x, i) => ({ ...x, id: i + 1 })); n.c += g.comments.length }
     if (b.answers && (!c.store.pending || c.store.pending.id === b.pending.id)) { c.store.pending = b.pending; d[b.pending.id] = b.answers; n.a++ } else if (b.answers) say(b.answersText)
-    else if (b.pending && !c.store.pending) c.store.pending = b.pending
+    else if (b.pending && !c.store.pending) { c.store.pending = b.pending; n.p++ }
+    if (b.task) { d.task = b.task; c.store.fresh = true; c.store.sessionId = null; n.t = 1 } // 還沒開始，回到填寫任務的畫面
     if (b.text) say(b.text)
   }
-  const what = [n.c && `${n.c} 則評語放回清單`, n.a && '問題的回答放回題目', n.m && `${n.m} 則訊息放回輸入欄`].filter(Boolean).join('，')
-  c.engine.log('info', `排隊中的內容沒有送出，已放回原處：${what}。`, { back: true })
+  const to = [n.c && `${n.c} 則評語放回清單`, n.a && '問題的回答放回題目', n.m && `${n.m} 則訊息放回輸入欄`, n.t && '任務說明放回原本的欄位'].filter(Boolean).join('，')
+  c.engine.log('info', to ? `${what}，已放回原處：${to}。` : '已回到審閱。', { back: true })
 }
-async function refresh() {
-  const me = cur
+async function refresh(me = cur) {
   if (!me) return
+  me.gone = !fs.existsSync(me.dir)
+  if (me.gone) { me.fileError = '找不到簡報資料夾'; return }
   try { me.files = await me.deck.state(); me.fileError = '' } catch (e) { me.fileError = e.message }
 }
+/** 已經被刪掉、但版本還在的 pptx。收進「舊版」的不算。 */
+function lost(c) {
+  const v = c.engine.versions.list(), have = new Set((c.files?.pptx || []).map(p => p.path)), top = [...have].some(p => !p.includes('/'))
+  const names = Object.keys(v).filter(n => /\.pptx$/i.test(n) && v[n].length && !have.has(n) && !fs.existsSync(path.join(c.dir, n)) && !fs.existsSync(path.join(c.dir, '舊版', n))).sort((a, b) => v[b][0].at - v[a][0].at)
+  return names.filter((n, i) => n === c.store.pending?.pptx || v[n].some(x => x.kept) || (!top && !i))
+}
+const statusOf = c => (c.engine.permissions.size ? 'permit' : c.engine.running ? 'running' : c.store.pending ? 'pending' : c.store.halt ? 'halt' : c.store.done ? 'done' : 'idle')
 function snapshot() {
-  const s = { settings: publicSettings(), recent: (settings.recent || []).map(d => ({ dir: d, name: path.basename(d), exists: fs.existsSync(d) })), deck: null }
+  const s = { settings: publicSettings(), recent: (settings.recent || []).map(d => ({ dir: d, name: path.basename(d), exists: fs.existsSync(d), status: decks.has(d) ? statusOf(decks.get(d)) : '' })), deck: null }
   if (cur) {
-    const { engine, store } = cur
+    const { engine, store } = cur, { back, again, ...halt } = store.halt || {}
     s.deck = {
+      status: statusOf(cur), retry: engine.retry, gone: cur.gone, lost: cur.gone ? [] : lost(cur), halt: store.halt ? { ...halt, retry: !!again, back: back ? (back.groups?.length || back.answers || back.text || back.task ? 'content' : back.pending ? 'pending' : '') : '' } : null,
       dir: cur.dir, name: path.basename(cur.dir), files: cur.files, versions: engine.versions.list(), qa: cur.qa.read(), fileError: cur.fileError, running: engine.running, queue: engine.queue.map(q => q.shown || ''), autoRun: engine.autoRun, alerts: store.alerts || [],
-      log: store.log, pending: store.pending, drafts: store.drafts || {}, cost: store.cost || 0, started: !!store.sessionId || store.log.length > 0,
+      log: store.log, pending: store.pending, drafts: store.drafts || {}, cost: store.cost || 0, started: !store.fresh && (!!store.sessionId || store.log.length > 0),
       permissions: [...engine.permissions.values()].map(({ done, ...p }) => p),
     }
   }
   return s
 }
 let timer
-function push() {
-  clearTimeout(timer)
-  timer = setTimeout(async () => { await refresh(); if (win && !win.isDestroyed()) win.webContents.send('change', snapshot()) }, 120)
+/** me 是有變動的簡報；不是畫面上那一份時，只更新清單與狀態。 */
+function push(me = cur) {
+  clearTimeout(timer); push.full ||= me === cur
+  timer = setTimeout(async () => { if (push.full) await refresh(); push.full = false; if (win && !win.isDestroyed()) win.webContents.send('change', snapshot()) }, 120)
 }
 function need() { if (!cur) throw new Error('請先開啟簡報'); return cur }
 function ready() {
   const c = need()
+  if (!fs.existsSync(c.dir)) throw new Error('找不到簡報資料夾，可能已改名或搬移。請先重新指定位置。')
   if (!getKey()) throw new Error('請先到「連線設定」填寫 API key')
   c.engine.env = engineEnv(); c.engine.model = (settings.model || '').trim()
   return c
 }
-const str = (v, max = 20000) => { if (typeof v !== 'string' || v.length > max) throw new Error('內容格式不正確'); return v }
+const str = (v, max = 20000) => { if (typeof v !== 'string') throw new Error('內容格式不正確'); if (v.length > max) throw new Error(`內容有 ${v.length.toLocaleString()} 字，超過上限 ${max.toLocaleString()} 字，請縮短或改成素材檔案。`); return v }
 
 /** 取出目前這組問題的回答，並確認回答的是同一組。 */
 function reply(c, r) {
@@ -146,8 +205,8 @@ function reply(c, r) {
   if (p?.id !== r.id) throw new Error('這組問題已經處理過了')
   return p.type === 'questions' ? answersMessage(p, r.answers) : reviewReply(p, r.answers)
 }
-function record(c, p, r, agreed) {
-  try { c.qa.add(p, r.answers, agreed) } catch (e) { c.engine.log('error', '問答紀錄沒有存成功：' + e.message) }
+function record(c, p, r, agreed, at) {
+  try { c.qa.add(p, r.answers, agreed, at) } catch (e) { c.engine.log('error', '問答紀錄沒有存成功：' + e.message) }
 }
 const stamp = (c, rel) => { const s = fs.statSync(c.deck.inside(rel)); return `${s.mtimeMs}:${s.size}` }
 const dropDraft = (c, key) => { if (c.store.drafts) delete c.store.drafts[key] }
@@ -170,7 +229,7 @@ const handlers = {
     return testConnection({ ...c.next, apiKey: c.key || getKey() }, (u, i) => net.fetch(u, { ...i, credentials: 'omit' }))
   },
   settingsSave(s) {
-    if (cur?.engine.running) throw new Error('AI 執行中，請先停止再更改連線設定。')
+    if (running().length) throw new Error(`「${path.basename(running()[0].dir)}」的 AI 執行中，請先停止再更改連線設定。`)
     const c = checkSettings(s); if (c.confirm) return c
     const { next, key } = c
     if (key) {
@@ -201,7 +260,7 @@ const handlers = {
     const exe = path.join(venvBin(), process.platform === 'win32' ? 'python.exe' : 'python3')
     const p = await run(exe, ['-m', 'pip', 'install', '--disable-pip-version-check', 'python-pptx', 'pymupdf'], { env: toolEnv(), timeout: 600000 })
     if (p.code !== 0) throw new Error('套件安裝失敗：' + p.err.trim().slice(-300))
-    if (cur) { cur.deck.env = toolEnv(); cur.deck.py = null }
+    for (const c of decks.values()) { c.deck.env = toolEnv(); c.deck.py = null }
     return handlers.envCheck()
   },
 
@@ -212,7 +271,9 @@ const handlers = {
     if (r.canceled) return null
     const dir = path.join(r.filePaths[0], name)
     if (fs.existsSync(dir)) throw new Error('這個位置已經有同名的資料夾')
-    fs.mkdirSync(dir); await open(dir); return snapshot()
+    fs.mkdirSync(dir)
+    try { await open(dir) } catch (e) { fs.rmSync(path.join(dir, '.deck'), { recursive: true, force: true }); fs.rmdirSync(dir); throw e } // 剛建立的空資料夾
+    return snapshot()
   },
   async deckPick() {
     const r = await dialog.showOpenDialog(win, { title: '開啟簡報資料夾', properties: ['openDirectory'] })
@@ -220,27 +281,46 @@ const handlers = {
     await open(r.filePaths[0]); return snapshot()
   },
   async deckOpen(dir) { if (!settings.recent?.includes(dir)) throw new Error('請用「開啟資料夾」選取'); await open(dir); return snapshot() },
-  deckClose() { if (cur?.engine.running) throw new Error('AI 執行中，請先停止。'); cur = null; return snapshot() },
+  /** 資料夾改名或搬移後，重新指定位置。 */
+  async deckRelocate(old) {
+    if (typeof old !== 'string' || fs.existsSync(old)) throw new Error('這份簡報的資料夾還在原本的位置。')
+    const prev = decks.get(old), id = prev?.store.id || readJson(storeFile(old), {}).id
+    if (prev?.engine.running) throw new Error('AI 還在執行，請先停止。')
+    const r = await dialog.showOpenDialog(win, { title: `選擇「${path.basename(old)}」現在的資料夾`, properties: ['openDirectory'] })
+    if (r.canceled) return null
+    if (!id || readId(r.filePaths[0]) !== id) throw new Error('這不是同一份簡報的資料夾，裡面沒有對應的識別碼（.deck/app.json）。')
+    prev?.save(); decks.delete(old); if (cur === prev) cur = null
+    await open(r.filePaths[0]); return snapshot()
+  },
   deckForget(dir) { settings.recent = (settings.recent || []).filter(d => d !== dir); saveSettings(); return snapshot() },
 
   async pickFiles() {
     const c = need()
     const r = await dialog.showOpenDialog(win, { title: '加入素材', properties: ['openFile', 'multiSelections'] })
-    const names = []
+    const names = [], copied = []
     for (const f of r.canceled ? [] : r.filePaths) {
       if (path.dirname(f) === c.dir) { names.push(path.basename(f)); continue }
       let n = path.basename(f), i = 1
       while (fs.existsSync(path.join(c.dir, n))) n = path.basename(f, path.extname(f)) + `-${++i}` + path.extname(f)
-      fs.copyFileSync(f, path.join(c.dir, n), fs.constants.COPYFILE_EXCL); names.push(n)
+      fs.copyFileSync(f, path.join(c.dir, n), fs.constants.COPYFILE_EXCL); names.push(n); copied.push(n)
     }
-    return names
+    return { names, copied }
+  },
+  /** 拿掉剛加入的素材。應用複製進來的檔案移到垃圾桶，原本就在資料夾裡的不動。 */
+  async dropFile(name) {
+    const c = need(), t = c.store.drafts?.task; name = str(name, 400)
+    if (!t?.files?.includes(name)) return snapshot()
+    if (t.copied?.includes(name) && path.basename(name) === name && fs.existsSync(path.join(c.dir, name))) await shell.trashItem(c.deck.inside(name))
+    c.store.drafts.task = { ...t, files: t.files.filter(f => f !== name), copied: (t.copied || []).filter(f => f !== name) }
+    c.save(); return snapshot()
   },
   start({ task, files }) {
     const c = ready(), list = (files || []).map(f => str(f, 400))
     if (c.engine.running) throw new Error('已經開始了，AI 正在處理。')
     const text = str(task).trim() + (list.length ? `\n素材檔案：${list.join('、')}` : '')
-    dropDraft(c, 'task')
-    c.engine.send(`/deck-kit:deck . ${text}`, text)
+    const t = { text: str(task), files: list, copied: c.store.drafts?.task?.copied || [] }
+    dropDraft(c, 'task'); c.store.fresh = false
+    c.engine.send(`/deck-kit:deck . ${text}`, text, { back: { task: t } })
   },
   send(text) {
     const c = ready(); text = str(text).trim(); if (!text) return
@@ -259,13 +339,20 @@ const handlers = {
     if (text) dropDraft(c, review.id)
     const content = [...(text ? [{ type: 'text', text: text + (ask ? '' : '\n\n使用者還沒有同意這一版。請依回答調整，再次呼叫 request_review。') }] : []), ...list.flatMap(g => commentsMessage(g.target, g.comments))]
     const line = (x, i) => `${i + 1}. ${x.page ? 'P' + x.page + ' ' : ''}${x.object}：${[x.kind, x.text].filter(Boolean).join('，')}`
-    const shown = [text && ask ? `已回答「${p.title}」的 ${p.questions.length} 題` : text, ...list.map(g => `送出 ${g.comments.length} 則評語（${g.target}）\n${g.comments.map(line).join('\n')}`)].filter(Boolean).join('\n\n')
+    const got = p?.questions?.filter(q => answerText(review?.answers?.[q.id])).length || 0
+    const head = text && ask ? `已回答「${p.title}」${got} 題` + (got < p.questions.length ? `，${p.questions.length - got} 題標為待補` : '') + '\n' + text.split('\n').slice(2).join('\n').replace(/^(\d+\. )\[[^\]\n]+\] /gm, '$1').replaceAll('（沒有回答，請標為待補）', '待補') : text
+    const shown = [head, ...list.map(g => `送出 ${g.comments.length} 則評語（${g.target}）\n${g.comments.map(line).join('\n')}`)].filter(Boolean).join('\n\n')
+    const plain = g => g.comments.map(({ page, object, kind, text: t }) => ({ page, object, kind, text: t }))
+    const back = { groups: list.map(g => ({ key: g.key, comments: g.raw })), ...(answers ? { pending: p } : {}), ...(text ? { answers: review.answers, answersText: text } : {}) }
     c.engine.send(content, shown, {
-      answers, back: { groups: list.map(g => ({ key: g.key, comments: g.raw })), ...(answers ? { pending: p } : {}), ...(text ? { answers: review.answers, answersText: text } : {}) },
+      answers, back, notes: Object.fromEntries(list.map(g => [g.target, plain(g)])),
       start() {
-        if (text) record(c, p, review)
-        // 留下這一輪的評語，改完後可以逐則對照
-        for (const g of list) (store.drafts ||= {})['l:' + g.key.slice(2)] = { at: Date.now(), list: g.comments.map(({ page, object, kind, text: t }) => ({ page, object, kind, text: t })) }
+        back.qa = Date.now()
+        if (text) record(c, p, review, undefined, back.qa)
+        for (const g of list) {
+          try { c.qa.addComments(g.target, plain(g), back.qa) } catch (e) { c.engine.log('error', '評語紀錄沒有存成功：' + e.message) }
+          ;(store.drafts ||= {})['l:' + g.key.slice(2)] = { at: back.qa, list: plain(g) } // 改完後可以逐則對照
+        }
       },
     })
   },
@@ -287,7 +374,7 @@ const handlers = {
       if (miss) throw new Error(`還有 ${miss} 題必填沒有回答。`)
       const label = { ghostdeck: 'ghost deck', storyline: '故事線', template: '樣板頁', final: '完稿' }[target]
       if (!label || (target !== 'ghostdeck' && !own)) throw new Error('不能核准這個項目')
-      await refresh()
+      await refresh(c)
       if (c.fileError) throw new Error('讀不到簡報資料夾，沒有核准：' + c.fileError)
       const file = own && p.pptx, f = c.files.pptx.find(x => x.path === file)
       if (file && !f) throw new Error('找不到這份 pptx，不能同意。')
@@ -296,12 +383,14 @@ const handlers = {
       if (c.store.pending !== p || c.engine.running) throw new Error('狀態已經改變，請再確認一次。')
       if (target === 'ghostdeck') {
         const msg = await c.deck.approve(c.store.sessionId, shown)
+        c.engine.versions.keep('ghostdeck.md', '已核准')
         c.engine.send(msg + '\n使用者已在審稿畫面核准 ghost deck。請依流程進入步驟 5，先做 1 到 2 頁樣板頁；若是再核准，從原本中斷的地方繼續。', '核准 ghost deck', { answers: own })
       } else {
         if (text) record(c, p, review, label)
         if (review) dropDraft(c, review.id)
-        if (file && path.dirname(c.deck.inside(file)) === c.deck.inside('.')) c.engine.versions.keep(path.basename(file), `已同意${label}`)
-        c.engine.send(`使用者已審閱並同意${label}，請繼續下一步。` + (text ? `請把以下回答套用到後續內容。\n\n${text}` : ''), `同意${label}` + (text ? '\n\n' + text : ''), { answers: true })
+        if (target === 'storyline') c.engine.versions.keep('storyline.md', '已同意故事線')
+        else if (file && path.dirname(c.deck.inside(file)) === c.deck.inside('.')) c.engine.versions.keep(path.basename(file), `已同意${label}`)
+        c.engine.send(`使用者已審閱並同意${label}，請繼續下一步。` + (text ? `請把以下回答套用到後續內容。\n\n${text}` : ''), `同意${label}` + (text ? '\n\n' + text : ''), { answers: true, final: target === 'final' })
       }
     } finally { c.approving = false }
     await refresh(); return snapshot()
@@ -318,6 +407,15 @@ const handlers = {
     c.store.alerts = c.store.alerts.filter(x => x !== a); c.save()
     await refresh(); return snapshot()
   },
+  /** 流程暫停時：retry 重試或繼續，back 放回沒送到的內容，ok 關閉提醒。 */
+  halt(action) {
+    const c = action === 'retry' ? ready() : need(), h = c.store.halt
+    if (!h || c.engine.running) return snapshot()
+    if (action === 'retry') { c.engine.resume(); return snapshot() }
+    c.store.halt = null
+    if (action === 'back' && h.back) putBack(c, [h.back], '這些內容沒有送到 AI')
+    c.engine.changed(); return snapshot()
+  },
   askAgain() { need().engine.autoRun = false; return snapshot() },
   stop() { need().engine.stop() },
   async pptx(rel) {
@@ -325,6 +423,7 @@ const handlers = {
     if (d.slides.length && stamp(c, rel) === at) c.loaded.set(rel, at)
     return d
   },
+  versionText(rel) { rel = str(rel, 1000); if (!rel.startsWith('.deck/versions/')) throw new Error('不支援的檔案'); return need().deck.text(rel) },
   async archive(rel) {
     const c = need()
     if (c.engine.running) throw new Error('AI 執行中，請先停止再整理檔案。')
@@ -333,10 +432,11 @@ const handlers = {
     c.deck.archive(rel)
     await refresh(); return snapshot()
   },
-  async restore({ name, n }) {
+  /** key 是審閱對象（ghostdeck、storyline、brief 或 pptx 路徑），name 是檔名。 */
+  async restore({ name, key, n }) {
     const c = need()
     if (c.engine.running) throw new Error('AI 執行中，請先停止再還原。')
-    if (['c:', 'e:'].some(k => c.store.drafts?.[k + str(name, 1000)]?.length)) throw new Error('目前版本還有評語沒送出，請先送出或刪除。')
+    if (['c:', 'e:'].some(k => c.store.drafts?.[k + str(key ?? name, 1000)]?.length)) throw new Error('目前版本還有評語沒送出，請先送出或刪除。')
     c.engine.versions.restore(name, n)
     c.engine.log('info', `已把 ${name} 還原成第 ${n} 版的內容`)
     await refresh(); return snapshot()
@@ -350,6 +450,8 @@ const handlers = {
 
 app.whenReady().then(async () => {
   settings = { mode: 'anthropic', auth: 'bearer', baseUrl: '', model: '', recent: [], ...readJson(data('settings.json'), {}) }
+  // 舊版沒有識別碼：先替清單上的簡報補上，之後改名才接得回來
+  for (const d of settings.recent) try { if (fs.existsSync(d) && !readId(d) && fs.existsSync(storeFile(d))) { const s = readJson(storeFile(d), {}); s.id ||= randomUUID(); s.dir = d; writeJson(storeFile(d), s); writeId(d, s.id) } } catch { /* 略過 */ }
   const page = path.join(here, 'ui', 'index.html'), url = pathToFileURL(page).href
   for (const [n, fn] of Object.entries(handlers)) {
     ipcMain.handle(n, async (e, arg) => {
@@ -364,8 +466,9 @@ app.whenReady().then(async () => {
   win.webContents.setWindowOpenHandler(({ url: u }) => { if (/^https:\/\//.test(u)) shell.openExternal(u); return { action: 'deny' } })
   win.webContents.on('will-navigate', (e, u) => { if (u.split('#')[0] !== url) e.preventDefault() })
   win.on('close', e => {
-    if (cur?.engine.running && dialog.showMessageBoxSync(win, { type: 'question', buttons: ['繼續執行', '停止並關閉'], defaultId: 0, cancelId: 0, message: 'AI 還在執行，要停止並關閉嗎？' }) === 0) e.preventDefault()
-    else { cur?.engine.stop(); cur?.save() }
+    const l = running()
+    if (l.length && dialog.showMessageBoxSync(win, { type: 'question', buttons: ['繼續執行', '停止並關閉'], defaultId: 0, cancelId: 0, message: `「${l.map(c => path.basename(c.dir)).join('」「')}」的 AI 還在執行，要停止並關閉嗎？` }) === 0) e.preventDefault()
+    else for (const c of decks.values()) { c.engine.stop(); c.save() }
   })
   // 在其他程式改過檔案再切回來時，重新讀取
   win.on('focus', async () => {

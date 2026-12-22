@@ -273,3 +273,45 @@ test('使用者自己放入或修改的 pptx 不會被移走；指令執行期�
   engine.versions.restore('去年.pptx', engine.store.alerts[1].n); assert.equal(read('去年.pptx'), '我改的')
   engine.deck.putBack(engine.store.alerts[0].to, '新.pptx'); assert.equal(read('新.pptx'), 'N')
 })
+
+test('連線失敗時流程暫停，內容可以重試或放回；重試後從同一段對話接著做', { timeout: 90000 }, async t => {
+  const { api, engine } = await setup(t, [403, [say('收到')], 403])
+  const back = { text: '甲' }
+  await engine.send('甲', '甲', { back })
+  let h = engine.store.halt
+  assert.equal(h.kind, 'error'); assert.match(h.title, /金鑰被拒絕（狀態 403）/); assert.equal(h.action, 'settings'); assert.deepEqual(h.back, back)
+  assert.equal(engine.store.log.filter(l => l.kind === 'error').length, 1) // 同一個錯誤只報一次
+  await engine.resume()
+  assert.match(engine.store.log.findLast(l => l.kind === 'user').text, /^重試：甲/); assert.match(JSON.stringify(api.reqs.at(-1).body.messages), /甲/)
+  h = engine.store.halt; assert.equal(h.kind, 'idle'); assert.equal(h.back ?? null, null); assert.equal(h.again, null)
+  const p = { id: 'p', type: 'questions', title: '確認', questions: [] }
+  engine.store.pending = p; await engine.send('答', '已回答', { answers: true, back: { pending: p, answers: {}, answersText: '答' } })
+  assert.equal(engine.store.pending, null); assert.equal(engine.store.halt.back.pending, p) // 還能回到題目
+})
+
+test('不同意、停止與完成分得清楚，對話紀錄標出沒有執行的動作', { timeout: 90000 }, async t => {
+  const { engine } = await setup(t, [[use('Bash', { command: 'touch x', description: '建立' })], [say('好的')], [say('繼續了')], [say('全部完成')]])
+  engine.on('change', () => { for (const p of engine.permissions.values()) queueMicrotask(() => p.done(false)) })
+  await engine.send('跑', '跑')
+  assert.equal(engine.store.halt.kind, 'denied'); assert.match(engine.store.log.find(l => l.kind === 'tool').state, /不同意/)
+  await engine.resume(); assert.equal(engine.store.halt.kind, 'idle')
+  await engine.send('同意', '同意完稿', { final: true })
+  assert.equal(engine.store.halt, null); assert.equal(engine.store.done, true)
+})
+
+test('文字檔也有版本與評語；刪掉的檔案可以還原', async t => {
+  const { dir, deck, engine } = await setup(t, []), v = engine.versions, g = path.join(dir, 'ghostdeck.md'), s = path.join(dir, 'storyline.md'), x = path.join(dir, 'a.pptx')
+  fs.writeFileSync(g, GHOST); fs.writeFileSync(s, '# 主張\n甲'); fs.writeFileSync(x, 'p'); v.saveAll('AI')
+  fs.writeFileSync(g, GHOST.replace('三成', '四成')); fs.utimesSync(g, 9000, 9000)
+  const notes = [{ page: 1, object: '標題', text: '改數字' }]; v.saveAll('依 1 則評語修改', { notes: { 'ghostdeck.md': notes } })
+  const l = v.list()
+  assert.deepEqual(l['ghostdeck.md'].map(r => r.notes), [notes, undefined]); assert.equal(l['storyline.md'].length, 1)
+  assert.match((await deck.text(l['ghostdeck.md'][1].path)).pages[0].title, /三成/); assert.match((await deck.text(l['storyline.md'][0].path)).text, /甲/)
+  fs.rmSync(x); v.restore('a.pptx', 1); assert.equal(fs.readFileSync(x, 'utf8'), 'p')
+})
+
+test('選項與補充說明分開保留；舊格式的答案照常使用', () => {
+  const p = { type: 'questions', title: '確認', questions: [{ id: 'a', question: '一', multi: true }, { id: 'b', question: '二' }, { id: 'c', question: '三' }] }
+  const s = answersMessage(p, { a: { p: ['A', 'C'], t: '另加 D' }, b: '舊答案', c: { p: [], t: '' } })
+  assert.match(s, /選擇：A、C。補充：另加 D/); assert.match(s, /答：舊答案/); assert.match(s, /沒有回答，請標為待補/)
+})

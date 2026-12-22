@@ -25,13 +25,18 @@ export class QA {
   }
 
   /** agreed：這次同時同意了哪個階段，例如「樣板頁」。 */
-  add(pending, answers, agreed) {
+  add(pending, answers, agreed, at = Date.now()) {
     const review = pending.type === 'review'
     this.write([...this.read(), {
-      at: Date.now(), stage: review ? `審閱${STAGES[pending.stage] || ''}` : '提問', title: review ? pending.pptx || '' : pending.title, agreed,
+      at, stage: review ? `審閱${STAGES[pending.stage] || ''}` : '提問', title: review ? pending.pptx || '' : pending.title, agreed,
       items: (pending.questions || []).map(q => ({ q: q.question, basis: q.basis, a: answerText(answers[q.id]) })), extra: answerText(answers[REPLY]),
     }])
   }
+
+  /** 送出的評語也一起留存。 */
+  addComments(target, comments, at = Date.now()) { this.write([...this.read(), { at, stage: '評語', title: target, items: [], comments }]) }
+  /** 沒有送到 AI 而還給使用者時，拿掉那次的紀錄。 */
+  remove(at) { if (at) this.write(this.read().filter(e => e.at !== at)) }
 
   /** 舊版沒有存問答。第一次開啟時，從 AI 的對話紀錄把答案找回來。 */
   recover(projects, sessionId) {

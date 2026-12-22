@@ -7,6 +7,7 @@ export async function mock(script){
     if(q.method!=='POST'||!q.url.includes('/messages')||q.url.includes('count_tokens')){r.setHeader('content-type','application/json');return r.end(JSON.stringify({input_tokens:1,data:[]}))}
     if(!body.stream){r.setHeader('content-type','application/json');return r.end(JSON.stringify({type:'message',id:'m',role:'assistant',model:body.model,content:[],usage:{input_tokens:1,output_tokens:1}}))}
     const main=(body.tools||[]).length>3, blocks=main?(script[n++]||[{type:'text',text:'完成'}]):[{type:'text',text:'ok'}]
+    if(typeof blocks==='number'){r.writeHead(blocks,{'content-type':'application/json'});return r.end(JSON.stringify({type:'error',error:{type:'api_error',message:'mock '+blocks}}))} // 數字：回這個錯誤碼
     r.writeHead(200,{'content-type':'text/event-stream'}); const s=(t,d)=>r.write(`event: ${t}\ndata: ${JSON.stringify({type:t,...d})}\n\n`)
     s('message_start',{message:{id:'m'+n,type:'message',role:'assistant',model:body.model,content:[],stop_reason:null,usage:{input_tokens:1,output_tokens:1}}})
     blocks.forEach((c,i)=>{ if(c.type==='text'){s('content_block_start',{index:i,content_block:{type:'text',text:''}});s('content_block_delta',{index:i,delta:{type:'text_delta',text:c.text}})}

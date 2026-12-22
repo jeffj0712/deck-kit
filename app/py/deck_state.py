@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""把簡報資料夾的狀態輸出成 JSON，供介面顯示。用法：deck_state.py <plugin 的 scripts 目錄> <簡報資料夾>
+"""把簡報資料夾的狀態輸出成 JSON，供介面顯示。用法：deck_state.py <plugin 的 scripts 目錄> <簡報資料夾> [舊版 ghost deck]
 
 stdin 是應用保存的核准紀錄（JSON，沒有就是 null）。資料夾裡的紀錄只用來提示「不是在這裡核准的」。"""
 
@@ -28,14 +28,23 @@ def read(name):
         return None
 
 
+def parse_pages(text):
+    out = []
+    for p in ghostdeck.ordered(ghostdeck.parse_ghostdeck(text)):
+        f = p["fields"]
+        out.append({"page": p["page"], "title": f.get("標題", ""), "points": p["points"], "chart": f.get("圖表", ""),
+                    "source": f.get("資料來源", ""), "node": f.get("故事線節點", ""), "note": f.get("備註", ""),
+                    "appendix": ghostdeck.is_appendix(p),
+                    "sig": hashlib.sha256(json.dumps([f, p["points"], p.get("chart")], ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]})
+    return out
+
+
+if len(sys.argv) > 3:  # 只解析指定的 ghost deck（查看舊版）
+    sys.stdout.buffer.write(json.dumps({"pages": parse_pages(read(sys.argv[3]) or "")}, ensure_ascii=False).encode("utf-8"))
+    sys.exit()
+
 ghost = read("ghostdeck.md")
-pages = []
-for p in ghostdeck.ordered(ghostdeck.parse_ghostdeck(ghost or "")):
-    f = p["fields"]
-    pages.append({"page": p["page"], "title": f.get("標題", ""), "points": p["points"], "chart": f.get("圖表", ""),
-                  "source": f.get("資料來源", ""), "node": f.get("故事線節點", ""), "note": f.get("備註", ""),
-                  "appendix": ghostdeck.is_appendix(p),
-                  "sig": hashlib.sha256(json.dumps([f, p["points"], p.get("chart")], ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]})
+pages = parse_pages(ghost or "")
 
 approval, changes = "none", ""
 rec = json.loads(sys.stdin.buffer.read().decode("utf-8") or "null")
@@ -63,5 +72,6 @@ files.sort(key=lambda x: -x["mtime"])
 
 out = {"brief": read("brief.md"), "storyline": read("storyline.md"), "hasGhost": ghost is not None, "pages": pages,
        "hash": {k: digest(k + ".md") for k in ("brief", "storyline", "ghostdeck")},
+       "times": {k: os.path.getmtime(os.path.join(deck, k + ".md")) for k in ("brief", "storyline", "ghostdeck") if os.path.isfile(os.path.join(deck, k + ".md"))},
        "approval": approval, "foreign": foreign, "changes": changes, "todo": ghostdeck.todo_count(ghost or ""), "pptx": files}
 sys.stdout.buffer.write(json.dumps(out, ensure_ascii=False).encode("utf-8"))

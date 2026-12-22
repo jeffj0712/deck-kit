@@ -6,6 +6,7 @@ import os from 'node:os'
 import { createHash } from 'node:crypto'
 
 const sha = b => createHash('sha256').update(b).digest('hex')
+export const TEXTS = ['brief.md', 'storyline.md', 'ghostdeck.md']
 const PPTX = /\.(pptx|potx|pptm)$/i
 
 export function run(cmd, args, { env, cwd, input, timeout = 120000 } = {}) {
@@ -43,6 +44,7 @@ export class Deck {
 
   async json(script, args, input) {
     const r = await this.python([path.join(this.pyDir, script), this.scripts, ...args], { timeout: 330000, input })
+    if (/PackageNotFoundError|BadZipFile/.test(r.err)) throw new Error('這份 pptx 已損壞，或不是有效的 pptx。可以從版本紀錄還原。')
     if (r.code !== 0) throw new Error(r.err.trim().split('\n').pop() || '腳本執行失敗')
     return JSON.parse(r.out)
   }
@@ -71,6 +73,19 @@ export class Deck {
   pptxTimes() {
     const names = fs.readdirSync(this.dir).filter(n => /\.pptx$/i.test(n) && !/^(~\$|\.)/.test(n))
     return Object.fromEntries(names.map(n => [n, fs.statSync(path.join(this.dir, n)).mtimeMs]))
+  }
+
+  /** 會存版本的檔案：最上層的 pptx，加上 brief、故事線、ghost deck。 */
+  times() {
+    const out = this.pptxTimes()
+    for (const n of TEXTS) try { out[n] = fs.statSync(path.join(this.dir, n)).mtimeMs } catch { /* 還沒有這個檔 */ }
+    return out
+  }
+
+  /** 讀取某一版的文字檔。ghost deck 另外解析成頁面。 */
+  async text(rel) {
+    const full = this.inside(rel); if (!/\.md$/i.test(full)) throw new Error('不支援的檔案')
+    return /ghostdeck/.test(path.basename(full)) ? { pages: (await this.json('deck_state.py', [this.dir, full])).pages } : { text: fs.readFileSync(full, 'utf8') }
   }
 
   /** 移到「舊版」資料夾，不覆蓋同名檔。 */
