@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { query, tool, createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { Versions } from './versions.js'
+import { reaches, scriptsIn } from './command.js'
 
 const GUIDE = `
 你在桌面應用「簡報審稿台」裡執行 deck-kit 簡報流程。使用者看到的是卡片與投影片畫面，不是終端機。以下規則優先於 deck-kit skill 裡的對應說明：
@@ -83,7 +84,18 @@ export class Engine extends EventEmitter {
   }
   changed() { this.emit('save'); this.emit('change') }
 
-  setPending(p) { this.store.pending = { id: randomUUID(), ...p }; this.changed() }
+  /** 新的提問或審閱會取代舊的。同一題已經寫好但還沒送出的答案帶到新的這一組。 */
+  setPending(p) {
+    const old = this.store.pending, typed = old && this.store.drafts?.[old.id], id = randomUUID()
+    if (typed) {
+      const kept = {}
+      for (const q of p.questions || []) { const o = old.questions?.find(x => x.question === q.question); if (o && typed[o.id]) kept[q.id] = typed[o.id] }
+      if (typed[REPLY]) kept[REPLY] = typed[REPLY]
+      if (Object.keys(kept).length) this.store.drafts[id] = kept
+      delete this.store.drafts[old.id]
+    }
+    this.store.pending = { id, ...p }; this.changed()
+  }
 
   tools() {
     const wait = text => ({ content: [{ type: 'text', text: text + '請立刻結束這一輪，等使用者的下一則訊息。' }] })
@@ -146,17 +158,22 @@ export class Engine extends EventEmitter {
     if (name === 'Read' && p && isRenderOutput(path.resolve(this.deck.dir, p))) return allow
     if (WRITE_TOOLS.has(name) && p && within(path.resolve(this.deck.dir, p), this.deck.dir)
       && !path.relative(real(this.deck.dir), real(path.resolve(this.deck.dir, p))).split(path.sep).includes('.claude')) return allow
-    const shell = name === 'Bash' || name === 'PowerShell'
-    if (shell && (this.autoRun || isCheckScript(String(input.command || ''), this.deck.pluginDir))) return allow
+    const shell = name === 'Bash' || name === 'PowerShell', cmd = String(input.command || '')
+    if (shell && isCheckScript(cmd, this.deck.pluginDir)) return allow
+    const look = () => (shell ? scriptsIn(cmd, this.deck.dir, this.deck.pluginDir) : [])
+    const scripts = look(), out = shell ? reaches(cmd, scripts, this.deck.dir, [this.deck.pluginDir, ...(this.toolDirs || [])]) : { paths: [], net: '' }
+    if (shell && this.autoRun && !out.paths.length && !out.net) return allow
     const id = randomUUID()
     return new Promise(resolve => {
       const done = (ok, all) => {
         if (!this.permissions.delete(id)) return
-        if (ok && all && shell) this.autoRun = true
-        resolve(ok ? allow : { behavior: 'deny', message: '使用者不同意執行這個動作。' })
+        const same = !ok || JSON.stringify(look()) === JSON.stringify(scripts)
+        if (ok && same && all && shell) this.autoRun = true
+        resolve(ok && same ? allow : { behavior: 'deny', message: same ? '使用者不同意執行這個動作。' : '等待同意期間腳本內容有變更，沒有執行。請重新執行，讓使用者看到新的內容。' })
         this.emit('change')
       }
-      this.permissions.set(id, { id, tool: name, shell, detail: String(input.command || p || JSON.stringify(input)).slice(0, 4000), why: input.description || '', done })
+      const detail = shell ? cmd : p ? [p, input.content ?? input.new_string].filter(Boolean).join('\n\n') : JSON.stringify(input, null, 1)
+      this.permissions.set(id, { id, tool: name, shell, detail, scripts, outside: out.paths, net: out.net, auto: shell && this.autoRun, why: input.description || '', done })
       signal?.addEventListener('abort', () => done(false))
       this.emit('change')
     })
@@ -180,12 +197,37 @@ export class Engine extends EventEmitter {
     return typeof content === 'string' ? `${content}\n\n${text}` : [...content, { type: 'text', text }]
   }
 
-  /** content：字串，或 Messages API 的內容區塊陣列（含截圖）。 */
-  async send(content, shown) {
-    if (this.running) { this.queue.push([content, shown]); this.changed(); return }
-    this.running = true; this.waiting = false; this.store.pending = null; this.stopped = false
+  /** 沒有有效核准時，指令不該產生 pptx。關卡看不出來的寫法（例如包在另一支腳本裡）在這裡攔下。 */
+  guard() {
+    try {
+      const bad = this.deck.approved() ? [] : this.deck.quarantine(this.base, this.versions)
+      this.base = this.deck.pptxFiles()
+      if (bad.length) this.log('error', `${bad.join('、')} 在 ghost deck 核准前就產生或改寫，沒有採用。檔案已移到簡報資料夾的 .deck/未核准。`)
+      return bad
+    } catch (e) { this.log('error', '無法檢查 pptx 是否經過核准：' + e.message); return [] }
+  }
+  postTool(input) {
+    const bad = /^(Bash|PowerShell)$/.test(input.tool_name) ? this.guard() : []
+    return bad.length ? { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: `ghost deck 還沒有經過使用者核准，${bad.join('、')} 已被移走，沒有採用。不要用其他方式產生 pptx，請先呼叫 request_review 請使用者核准。` } } : {}
+  }
+
+  /**
+   * content：字串，或 Messages API 的內容區塊陣列（含截圖）。
+   * answers：這則訊息處理了畫面上的提問或審閱；一般訊息不會清掉它們。
+   * back：排隊後沒有送出時，要還給使用者的內容。start：真正開始執行時呼叫。
+   */
+  async send(content, shown, { answers = false, back = null, start = null } = {}) {
+    if (answers) this.store.pending = null
+    if (this.running) { this.queue.push({ content, shown, back, start }); this.saveQueue(); return }
+    this.running = true; this.waiting = false; this.stopped = false
+    start?.()
     if (shown) this.log('user', shown); else this.changed()
     content = this.keepEdits(content)
+    if (this.store.pending) {
+      const text = `（畫面上的「${this.store.pending.title || '審閱'}」還在等使用者處理，這則訊息不是它的回答。內容不需要更動時，不必重新提問或送審。）`
+      content = typeof content === 'string' ? `${content}\n\n${text}` : [...content, { type: 'text', text }]
+    }
+    try { this.base = this.deck.pptxFiles() } catch { this.base = {} }
     let finish
     const finished = new Promise(r => { finish = r })
     const input = (async function * () {
@@ -208,7 +250,7 @@ export class Engine extends EventEmitter {
           allowedTools: ['mcp__deck__ask_questions', 'mcp__deck__request_review', 'Skill', 'Agent', 'TodoWrite'],
           permissionMode: 'default',
           canUseTool: (n, i, o) => this.canUse(n, i, o),
-          hooks: { PreToolUse: [{ hooks: [i => this.preTool(i)] }] },
+          hooks: { PreToolUse: [{ hooks: [i => this.preTool(i)] }], PostToolUse: [{ hooks: [async i => this.postTool(i)] }], PostToolUseFailure: [{ hooks: [async i => this.postTool(i)] }] },
           systemPrompt: { type: 'preset', preset: 'claude_code', append: GUIDE },
           stderr: d => this.emit('stderr', d),
           ...(this.cliPath ? { pathToClaudeCodeExecutable: this.cliPath } : {}),
@@ -236,6 +278,7 @@ export class Engine extends EventEmitter {
     } finally {
       finish()
       for (const p of [...this.permissions.values()]) p.done(false)
+      this.guard()
       try {
         const { failed } = this.versions.saveAll(roundLabel(shown))
         if (failed.length) this.log('error', '無法存下版本：' + failed.join('；'))
@@ -246,10 +289,20 @@ export class Engine extends EventEmitter {
       this.changed()
     }
     const next = this.queue.shift()
-    if (next) await this.send(...next)
+    if (next) { this.saveQueue(); await this.send(next.content, next.shown, next) }
   }
 
-  stop() { if (this.running) { this.stopped = true; this.queue = []; this.abort.abort() } }
+  /** 排隊的內容也存檔，應用意外關閉時才能還給使用者。 */
+  saveQueue() { this.store.queued = this.queue.map(q => q.back).filter(Boolean); this.changed() }
+
+  /** 停止這一輪。還沒送出的排隊內容用事件 'returned' 還給使用者。 */
+  stop() {
+    if (!this.running) return
+    const back = this.queue.map(q => q.back).filter(Boolean)
+    this.stopped = true; this.queue = []; this.store.queued = []
+    if (back.length) this.emit('returned', back)
+    this.abort.abort()
+  }
 }
 
 /** 版本紀錄的說明：這一輪 AI 依據什麼修改。 */

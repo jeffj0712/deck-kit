@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { normalizeBase, testConnection, buildEnv } from '../src/connection.js'
+import { normalizeBase, testConnection, buildEnv, isPlain } from '../src/connection.js'
 
 async function server(handler) {
   const seen = []
@@ -57,4 +57,9 @@ test('環境變數只帶使用者填的金鑰', () => {
   assert.equal(g.ANTHROPIC_AUTH_TOKEN, 'k'); assert.equal(g.ANTHROPIC_BASE_URL, 'https://a.tw'); assert.equal(g.ANTHROPIC_DEFAULT_HAIKU_MODEL, 'corp')
   const o = buildEnv({ mode: 'anthropic', apiKey: 'k2' }, { base, configDir: '/c' })
   assert.equal(o.ANTHROPIC_API_KEY, 'k2'); assert.equal(o.ANTHROPIC_BASE_URL, undefined)
+})
+
+test('非本機的 http 網址需要確認', () => {
+  for (const u of ['http://10.0.0.1:4000', 'http://ai.corp', 'http://127.evil.tw', 'http://localhost.evil.tw']) assert.equal(isPlain(u), true, u)
+  for (const u of ['https://ai.corp', 'http://localhost:80', 'http://127.0.0.1:4000/x', 'http://[::1]:80']) assert.equal(isPlain(u), false, u)
 })

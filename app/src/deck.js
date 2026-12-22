@@ -3,6 +3,10 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import { createHash } from 'node:crypto'
+
+const sha = b => createHash('sha256').update(b).digest('hex')
+const PPTX = /\.(pptx|potx|pptm)$/i
 
 export function run(cmd, args, { env, cwd, input, timeout = 120000 } = {}) {
   return new Promise(resolve => {
@@ -20,8 +24,9 @@ export function run(cmd, args, { env, cwd, input, timeout = 120000 } = {}) {
 }
 
 export class Deck {
-  constructor({ dir, pluginDir, pyDir, env, tmpDir }) {
-    Object.assign(this, { dir, pluginDir, pyDir, env, tmpDir })
+  /** store.approval：{ record, snapshot }，使用者在應用裡的核准。存在應用資料夾，不採信簡報資料夾裡的紀錄。 */
+  constructor({ dir, pluginDir, pyDir, env, tmpDir, store = {} }) {
+    Object.assign(this, { dir, pluginDir, pyDir, env, tmpDir, store })
     this.scripts = path.join(pluginDir, 'scripts')
   }
 
@@ -36,13 +41,13 @@ export class Deck {
     return run(this.py[0], [...this.py[1], ...args], { env: this.env, ...opt })
   }
 
-  async json(script, args) {
-    const r = await this.python([path.join(this.pyDir, script), this.scripts, ...args], { timeout: 330000 })
+  async json(script, args, input) {
+    const r = await this.python([path.join(this.pyDir, script), this.scripts, ...args], { timeout: 330000, input })
     if (r.code !== 0) throw new Error(r.err.trim().split('\n').pop() || '腳本執行失敗')
     return JSON.parse(r.out)
   }
 
-  state() { return this.json('deck_state.py', [this.dir]) }
+  state() { return this.json('deck_state.py', [this.dir], JSON.stringify(this.store.approval?.record || null)) }
 
   /** 限制在簡報資料夾內，連結指到外面也不接受。 */
   inside(rel) {
@@ -80,23 +85,90 @@ export class Deck {
     return `舊版/${path.basename(to)}`
   }
 
-  /** 使用者按下核准。走 deck-kit 關卡原本的核准程式，紀錄格式與 /approve-ghost 相同。 */
-  async approve(sessionId) {
+  /** 簡報資料夾裡的核准紀錄與快照（plugin 使用）。 */
+  diskApproval() {
+    try {
+      const read = n => fs.readFileSync(path.join(this.dir, '.deck', n), 'utf8'), record = JSON.parse(read('approved.json'))
+      return record?.target ? { record, snapshot: record.snapshot ? read('approved-snapshot.md') : '' } : null
+    } catch { return null }
+  }
+
+  /** 使用者的核准對目前的檔案是否有效。 */
+  approved() {
+    const r = this.store.approval?.record
+    if (!r?.sha256 || (r.kind === 'brief' && fs.existsSync(path.join(this.dir, 'ghostdeck.md')))) return false
+    try { return sha(Buffer.from(fs.readFileSync(path.join(this.dir, r.target)).toString('latin1').replaceAll('\r\n', '\n'), 'latin1')) === r.sha256 } catch { return false }
+  }
+
+  /**
+   * 使用者按下核准。走 deck-kit 關卡原本的核准程式，紀錄格式與 /approve-ghost 相同，再存一份到應用。
+   * hash 是使用者在畫面上看到的內容；寫入的紀錄不是同一份內容時撤銷。
+   */
+  async approve(sessionId, hash) {
     const r = await this.python([path.join(this.scripts, 'gate.py')], {
       cwd: this.dir,
       input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '/approve-ghost', cwd: this.dir, session_id: sessionId || 'app' }),
     })
     const msg = (() => { try { return JSON.parse(r.out).hookSpecificOutput?.additionalContext } catch { return null } })()
-    if (!msg || (await this.state()).approval !== 'valid') throw new Error('核准沒有寫入：' + (r.err.trim() || r.out || '關卡沒有回應'))
+    const a = msg && this.diskApproval()
+    if (!a) throw new Error('核准沒有寫入：' + (r.err.trim() || r.out || '關卡沒有回應'))
+    if (hash && a.record.sha256 !== hash) {
+      fs.rmSync(path.join(this.dir, '.deck', 'approved.json'), { force: true }); this.store.approval = null
+      throw new Error('ghost deck 剛才又有變更，沒有核准。請重新看過。')
+    }
+    this.store.approval = a
+    if (!this.approved()) throw new Error('ghost deck 剛才又有變更，沒有核准。請重新看過。')
     return msg
   }
 
-  /** 工具執行前的關卡檢查。與 plugin 的 hook 是同一支腳本，但這裡出錯時一律擋下。 */
+  /** 工具執行前的關卡檢查。規則與 plugin 的 hook 相同，但核准以應用保存的為準，出錯時一律擋下。 */
   async gate(input) {
-    const r = await this.python([path.join(this.scripts, 'gate.py')], { cwd: this.dir, input: JSON.stringify(input), timeout: 15000 })
+    if (this.approved() && this.diskApproval()?.record.sha256 !== this.store.approval.record.sha256) this.writeApproval() // plugin 的 hook 讀資料夾裡的紀錄
+    const r = await this.python([path.join(this.pyDir, 'gate_app.py'), this.scripts, this.dir], { cwd: this.dir, input: JSON.stringify({ approval: this.store.approval?.record || null, event: input }), timeout: 15000 })
     if (r.code !== 0 || /gate 錯誤/.test(r.err)) return { deny: 'deck-kit 關卡無法執行，為安全起見先擋下：' + r.err.trim().slice(-200) }
     if (!r.out.trim()) return {}
     const h = JSON.parse(r.out).hookSpecificOutput
     return h?.permissionDecision === 'deny' ? { deny: h.permissionDecisionReason } : {}
+  }
+  writeApproval() {
+    const { record, snapshot } = this.store.approval, d = path.join(this.dir, '.deck')
+    fs.mkdirSync(d, { recursive: true }); this.inside('.deck')
+    if (record.snapshot) fs.writeFileSync(path.join(d, 'approved-snapshot.md'), snapshot)
+    fs.writeFileSync(path.join(d, 'approved.json'), JSON.stringify(record, null, 2))
+  }
+
+  /** 資料夾裡所有的 pptx：{ 相對路徑: 時間與大小 }。 */
+  pptxFiles(sub = '', depth = 0, out = {}) {
+    for (const e of fs.readdirSync(path.join(this.dir, sub), { withFileTypes: true })) {
+      const rel = path.join(sub, e.name)
+      if (e.isDirectory()) { if (depth < 4 && !e.name.startsWith('.') && e.name !== 'node_modules') this.pptxFiles(rel, depth + 1, out) } else if (e.isFile() && PPTX.test(e.name) && !e.name.startsWith('~$')) {
+        const s = fs.statSync(path.join(this.dir, rel)); out[rel] = `${s.mtimeMs}:${s.size}`
+      }
+    }
+    return out
+  }
+
+  /**
+   * 把沒有核准就產生的 pptx 移到 .deck/未核准。before 是執行前的 pptxFiles()；versions 用來還原被改寫的檔案。
+   * 只是複製或改名既有的檔案不算。回傳處理過的檔名。
+   */
+  quarantine(before, versions) {
+    const now = this.pptxFiles(), bad = Object.keys(now).filter(n => now[n] !== before[n])
+    if (!bad.length) return []
+    const read = n => fs.readFileSync(path.join(this.dir, n)), index = versions.read()
+    const known = new Set([...Object.keys(now).filter(n => !bad.includes(n)).map(n => sha(read(n))), ...Object.values(index).flat().map(v => v.hash)])
+    const out = []
+    for (const n of bad) {
+      const data = read(n); if (known.has(sha(data))) continue
+      const box = path.join(this.dir, '.deck', '未核准'); fs.mkdirSync(box, { recursive: true }); this.inside(path.join('.deck', '未核准'))
+      const { name, ext } = path.parse(n); let to, i = 1
+      do { to = path.join(box, name + (i > 1 ? `-${i}` : '') + ext); i++ } while (fs.existsSync(to))
+      fs.writeFileSync(to, data)
+      const last = before[n] && index[n]?.at(-1)
+      if (last) fs.writeFileSync(path.join(this.dir, n), fs.readFileSync(path.join(versions.dir, path.basename(last.file))))
+      else if (!before[n]) fs.rmSync(path.join(this.dir, n))
+      out.push(n)
+    }
+    return out
   }
 }

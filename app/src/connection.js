@@ -17,6 +17,9 @@ export function normalizeBase(raw) {
 
 const DEFAULT_MODEL = 'claude-sonnet-5-6'
 
+/** 非本機的 http 網址：金鑰與內容會以明文傳送，要先請使用者確認。 */
+export const isPlain = base => /^http:\/\//i.test(base) && !/^http:\/\/(localhost|127\.[\d.]+|\[::1\])(:\d+)?(\/|$)/i.test(base)
+
 const headersFor = (auth, key) => (auth === 'bearer' ? { authorization: 'Bearer ' + key } : { 'x-api-key': key })
 
 async function call(fetchFn, url, init) {
@@ -47,7 +50,7 @@ export async function testConnection({ mode, baseUrl, apiKey, model }, fetchFn) 
   try { base = mode === 'gateway' ? normalizeBase(baseUrl) : OFFICIAL } catch (e) { return { ok: false, message: e.message } }
   const useModel = (model || '').trim() || DEFAULT_MODEL
   const body = JSON.stringify({ model: useModel, max_tokens: 1, messages: [{ role: 'user', content: '.' }] })
-  const warning = base.startsWith('http://') && !/^http:\/\/(localhost|127\.|\[::1\])/.test(base)
+  const warning = isPlain(base)
     ? '這個網址沒有加密，金鑰與簡報內容會以明文傳送，請確認只在公司內網使用。' : ''
 
   let last
@@ -82,8 +85,11 @@ export async function testConnection({ mode, baseUrl, apiKey, model }, fetchFn) 
   return { ok: false, message: `這個網址沒有提供 Claude 格式的 API（狀態 ${last.status}）。請確認 base_url。${errText(last)}` }
 }
 
+/** AI 指令的外層腳本：先移除金鑰，再用同一個 shell 執行。 */
+export const WRAPPER = '#!/bin/sh\nunset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN\nexec "$CLAUDE_CODE_SHELL" -c "$1"\n'
+
 /** 組出 AI 引擎的環境變數。先清掉系統上既有的 Claude 設定，確保只用使用者在這裡填的金鑰。 */
-export function buildEnv(conn, { base = process.env, configDir, extraPath = [] } = {}) {
+export function buildEnv(conn, { base = process.env, configDir, extraPath = [], wrapper } = {}) {
   const env = {}
   for (const [k, v] of Object.entries(base)) {
     if (/^(ANTHROPIC_|CLAUDE|AWS_BEARER_TOKEN_BEDROCK$|ELECTRON_|NODE_OPTIONS$)/i.test(k)) continue
@@ -95,7 +101,13 @@ export function buildEnv(conn, { base = process.env, configDir, extraPath = [] }
   env.CLAUDE_CONFIG_DIR = configDir
   env.CLAUDE_AGENT_SDK_CLIENT_APP = 'deck-kit-app/0.1.0'
   env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
+  env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1' // 引擎的自動記憶會讓名稱相近的簡報互通內容
   env.PYTHONUTF8 = '1'
+  if (wrapper) {
+    // AI 執行的指令都經過 wrapper，拿掉環境變數裡的金鑰
+    env.CLAUDE_CODE_SHELL = /\/(ba|z)sh$/.test(env.SHELL || '') ? env.SHELL : '/bin/bash'
+    env.CLAUDE_CODE_SHELL_PREFIX = wrapper
+  }
   if (conn.mode === 'gateway') {
     env.ANTHROPIC_BASE_URL = normalizeBase(conn.baseUrl)
     env[conn.auth === 'x-api-key' ? 'ANTHROPIC_API_KEY' : 'ANTHROPIC_AUTH_TOKEN'] = conn.apiKey

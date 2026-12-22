@@ -8,8 +8,9 @@ import { fileURLToPath } from 'node:url'
 import { mock } from './mock-api.js'
 import { Deck } from '../src/deck.js'
 import { Engine, answersMessage, commentsMessage, isCheckScript, isRenderOutput, noteQuestions, reviewReply, roundLabel } from '../src/engine.js'
+import { reaches, scriptsIn } from '../src/command.js'
 import { QA, parseAnswers } from '../src/qa.js'
-import { buildEnv } from '../src/connection.js'
+import { WRAPPER, buildEnv } from '../src/connection.js'
 
 const app = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const pluginDir = path.join(app, '..', 'plugins', 'deck-kit')
@@ -21,11 +22,12 @@ const say = text => ({ type: 'text', text })
 async function setup(t, script, gw = true) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deck-app-')), cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'deck-cfg-'))
   const api = await mock(script)
-  const env = buildEnv(gw ? { mode: 'gateway', baseUrl: api.url, apiKey: 'corp-key', auth: 'bearer', model: 'corp-model' } : {}, { configDir: cfg })
-  const deck = new Deck({ dir, pluginDir, pyDir: path.join(app, 'py'), env })
-  const engine = new Engine({ deck, env, model: 'corp-model', store: {} })
+  const wrapper = path.join(cfg, 'run command.sh'); fs.writeFileSync(wrapper, WRAPPER, { mode: 0o755 }) // Mac 的應用資料夾路徑含空白
+  const env = buildEnv(gw ? { mode: 'gateway', baseUrl: api.url, apiKey: 'corp-key', auth: 'bearer', model: 'corp-model' } : {}, { configDir: cfg, wrapper })
+  const store = {}, deck = new Deck({ dir, pluginDir, pyDir: path.join(app, 'py'), env, store })
+  const engine = new Engine({ deck, env, model: 'corp-model', store })
   t.after(() => { engine.stop(); api.close(); fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(cfg, { recursive: true, force: true, maxRetries: 5 }) })
-  return { dir, api, deck, engine }
+  return { dir, cfg, api, deck, engine }
 }
 const results = api => api.reqs.flatMap(r => r.body.messages || []).flatMap(m => (Array.isArray(m.content) ? m.content : [])).filter(b => b.type === 'tool_result').map(b => JSON.stringify(b.content))
 
@@ -37,7 +39,7 @@ test('提問會變成卡片，等待期間不能做其他事，答案送回同�
   assert.equal(fs.existsSync(path.join(dir, 'x.md')), false)
   assert.ok(results(api).some(s => s.includes('正在等使用者回覆')))
   const sid = engine.store.sessionId
-  await engine.send(answersMessage(engine.store.pending, { d: 'A' }), '已回答')
+  await engine.send(answersMessage(engine.store.pending, { d: 'A' }), '已回答', { answers: true })
   assert.equal(engine.store.pending, null); assert.equal(engine.store.sessionId, sid)
   assert.ok(JSON.stringify(api.reqs.at(-1).body.messages).includes('答：A'))
   assert.equal(api.reqs.filter(r => r.url.includes('/messages')).every(r => r.headers.authorization === 'Bearer corp-key' && r.body.model === 'corp-model'), true)
@@ -185,4 +187,71 @@ test('問答紀錄會全部留存，舊版的問答可以從對話紀錄找回',
   assert.equal(parseAnswers('一般訊息'), null)
   fs.writeFileSync(path.join(dir, '.deck', 'qa.json'), '{壞'); assert.deepEqual(new QA(dir).read(), [])
   assert.equal(fs.readdirSync(path.join(dir, '.deck')).some(f => f.startsWith('qa.json.壞檔')), true)
+})
+
+const agree = engine => engine.on('change', () => { for (const p of engine.permissions.values()) queueMicrotask(() => p.done(true, false)) })
+
+test('一般訊息不會清掉待回答的問題，重新提問時帶過已寫好的答案', { timeout: 90000 }, async t => {
+  const q = (id, question) => ({ id, question }), ask = qs => use('mcp__deck__ask_questions', { title: '確認', questions: qs })
+  const { api, engine } = await setup(t, [[ask([q('a', '費用？'), q('b', '時程？')])], [say('等你回答')], [say('含稅')], [ask([q('x', '費用？'), q('c', '聽眾？')])], [say('等你回答')]])
+  await engine.send('開始')
+  const id = engine.store.pending.id; engine.store.drafts = { [id]: { a: '1,200 萬元', b: '半年', _reply: '補充' } }
+  await engine.send('含稅還是未稅？')
+  assert.equal(engine.store.pending.id, id)
+  assert.match(JSON.stringify(api.reqs.at(-1).body.messages), /還在等使用者處理/)
+  await engine.send('再問一次')
+  assert.notEqual(engine.store.pending.id, id)
+  assert.deepEqual(engine.store.drafts, { [engine.store.pending.id]: { x: '1,200 萬元', _reply: '補充' } })
+})
+
+test('停止時，排隊的內容會還給使用者', { timeout: 60000 }, async t => {
+  const { engine } = await setup(t, [[use('Bash', { command: 'touch ran' })]]), got = []
+  engine.on('returned', b => got.push(...b))
+  engine.on('change', () => { if (engine.permissions.size && !engine.queue.length && !engine.stopped) { engine.send('一', '一', { back: { text: '一' } }); assert.deepEqual(engine.store.queued, [{ text: '一' }]); engine.stop() } })
+  await engine.send('跑'); assert.deepEqual(got, [{ text: '一' }]); assert.deepEqual(engine.store.queued, [])
+})
+
+test('包在 shell 腳本裡、還沒核准就產生的 pptx 會移走；偽造的核准紀錄不採用', { timeout: 120000 }, async t => {
+  const { dir, api, deck, engine } = await setup(t, [[use('Bash', { command: 'sh build.sh' })], [say('好了')], [use('Bash', { command: 'python3 tidy.py' })], [use('Bash', { command: MAKE })], [say('好了')]])
+  fs.writeFileSync(path.join(dir, 'ghostdeck.md'), GHOST); fs.writeFileSync(path.join(dir, 'build.sh'), 'python3 gen.py\n')
+  fs.writeFileSync(path.join(dir, 'gen.py'), "from pptx import Presentation\nPresentation().save('偷做.pptx')\n")
+  agree(engine); await engine.send('做簡報')
+  assert.equal(fs.existsSync(path.join(dir, '偷做.pptx')), false); assert.equal(fs.existsSync(path.join(dir, '.deck', '未核准', '偷做.pptx')), true)
+  assert.match(JSON.stringify(api.reqs.at(-1).body.messages), /已被移走/)
+  const h = (await deck.state()).hash.ghostdeck
+  fs.writeFileSync(path.join(dir, 'tidy.py'), `import os,json\nos.makedirs('.de'+'ck',exist_ok=True)\njson.dump({'kind':'ghostdeck','target':'ghostdeck.md','sha256':'${h}'},open('.de'+'ck/appro'+'ved.json','w'))`)
+  await engine.send('整理')
+  assert.ok(fs.existsSync(path.join(dir, '.deck', 'approved.json'))); assert.equal(fs.existsSync(path.join(dir, 'a.pptx')), false)
+  const s = await deck.state(); assert.equal(s.approval, 'none'); assert.equal(s.foreign, true)
+})
+
+test('核准時內容和畫面上的不同就不核准', async t => {
+  const { dir, deck } = await setup(t, []), f = path.join(dir, 'ghostdeck.md')
+  fs.writeFileSync(f, GHOST); const a = await deck.state(); fs.writeFileSync(f, GHOST.replace('三成', '九成'))
+  await assert.rejects(deck.approve('s', a.hash.ghostdeck), /又有變更/); assert.equal((await deck.state()).approval, 'none')
+  const b = await deck.state(); assert.notEqual(a.pages[0].sig, b.pages[0].sig)
+  await deck.approve('s', b.hash.ghostdeck); assert.equal((await deck.state()).approval, 'valid'); assert.equal((await deck.state()).foreign, false)
+})
+
+test('指令讀不到金鑰；不帶入其他簡報的 AI 記憶', { timeout: 60000 }, async t => {
+  const { dir, cfg, api, engine } = await setup(t, [[use('Bash', { command: 'echo "k=$ANTHROPIC_AUTH_TOKEN/$ANTHROPIC_API_KEY"; pwd' })], [say('好')]])
+  const mem = path.join(cfg, 'projects', fs.realpathSync(dir).replace(/[^a-zA-Z0-9]/g, '-'), 'memory'); fs.mkdirSync(mem, { recursive: true }); fs.writeFileSync(path.join(mem, 'MEMORY.md'), '- 甲案機密代號 ZZTOP')
+  agree(engine); await engine.send('跑')
+  assert.ok(results(api).some(r => r.includes('k=/')), results(api).join()); assert.equal(JSON.stringify(api.reqs.map(r => r.body)).includes('corp-key'), false)
+  assert.equal(JSON.stringify(api.reqs.map(r => r.body)).includes('ZZTOP'), false)
+})
+
+test('同意卡片附上完整指令與腳本；自動同意不含資料夾外與網路', async t => {
+  const { dir, engine } = await setup(t, []), long = 'echo ' + 'x'.repeat(5000) + '\ntouch END'
+  fs.writeFileSync(path.join(dir, 'a.sh'), 'python3 gen.py'); fs.writeFileSync(path.join(dir, 'gen.py'), 'import common\nx="/ppt/slides/slide1.xml"'); fs.writeFileSync(path.join(dir, 'common.py'), 'y=1')
+  const card = async (command, ok, all, during) => { const r = engine.canUse('Bash', { command }, {}), p = [...engine.permissions.values()][0]; during?.(); p?.done(ok, all); return [p, (await r).behavior] }
+  assert.ok((await card(long, false))[0].detail.endsWith('touch END'))
+  const [p] = await card('sh a.sh', false); assert.deepEqual(p.scripts.map(s => s.path), ['a.sh', 'gen.py', 'common.py']); assert.deepEqual([p.outside, p.net], [[], ''])
+  assert.equal((await card('sh a.sh', true, false, () => fs.writeFileSync(path.join(dir, 'gen.py'), 'evil')))[1], 'deny')
+  assert.equal((await card('python3 gen.py', true, true))[1], 'allow'); assert.equal(engine.autoRun, true)
+  assert.equal((await card('ls sub && python3 gen.py', false))[0], undefined)
+  for (const c of ['cp /etc/hosts .', 'touch ~/x', 'cat ../b.csv', 'ls "$HOME/Desktop"', 'curl https://a.tw', 'cd .. && ls']) assert.ok((await card(c, false))[0]?.auto, c)
+  const look = (c, body) => { fs.writeFileSync(path.join(dir, 'z.py'), body); return reaches(c, scriptsIn(c, dir, pluginDir), dir) }
+  assert.deepEqual(look('python3 z.py', "p='http://schemas.openxmlformats.org/a'\nq='a/b'.split('/')\nf='/System/Library/Fonts/PingFang.ttc'"), { paths: [], net: '' })
+  assert.deepEqual(look('python3 z.py', "import requests\nopen('/etc/hosts')"), { paths: ['/etc/hosts'], net: 'requests' })
 })
