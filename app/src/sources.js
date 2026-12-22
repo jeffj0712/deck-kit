@@ -32,7 +32,8 @@ export class Sources {
     s.sources = {}
     const open = new Set((s.alerts || []).filter(a => a.kind === 'source').map(a => a.name)) // 還沒處理的提醒：備份留著，才能還原
     for (const n of open) if (old[n]) s.sources[n] = old[n]
-    for (const [n, v] of Object.entries(now)) if (!open.has(n) && (n in old || !known.has(n))) { if (old[n] !== v || !this.saved(n)) this.save(n); s.sources[n] = v }
+    const own = [...new Set([s.final, ...(s.work || [])])].filter(Boolean).flatMap(f => ['_製作版', '_AI初稿'].map(t => f.replace(/\.pptx$/i, t + '.pptx'))) // 由應用產生，不是素材
+    for (const [n, v] of Object.entries(now)) if (!open.has(n) && !own.includes(n) && (n in old || !known.has(n))) { if (old[n] !== v || !this.saved(n)) this.save(n); s.sources[n] = v }
   }
   /** 使用者用應用加入的檔案。AI 執行期間加入時，也不會被當成 AI 產生的。 */
   add(rel) { const s = fs.statSync(this.full(rel)); if (!s.isFile() || FLOW.test(rel)) return; this.save(rel); (this.store.sources ||= {})[rel] = `${s.mtimeMs}:${s.size}` }

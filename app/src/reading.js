@@ -17,6 +17,7 @@ export class Reading {
       if (!KIND.test(name) && !OLD.test(name)) continue
       const out = `${TEXT_DIR}/${name}.md`, was = old[name]
       if (was?.v === v && (was.error || fs.existsSync(path.join(this.deck.dir, out)))) { now[name] = was; continue }
+      if (was && (this.store.final === name || this.store.work?.includes(name))) { now[name] = was; continue } // 已經成為工作檔，AI 自己改的不必再轉
       if (stopped()) continue
       try {
         if (OLD.test(name)) throw new Error('這是舊版 Office 格式，請另存成新格式（docx、xlsx 或 pptx）再加入。')

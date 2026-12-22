@@ -143,10 +143,11 @@ export class Engine extends EventEmitter {
   }
 
   /** 記下每則評語的處理結果，顯示在送出的評語旁邊。沒有回報的由畫面標示。 */
-  report(results) {
+  report(results, stage) {
     const by = new Map(results.map(r => [r.id.trim().toUpperCase(), r]))
     for (const [k, l] of Object.entries(this.store.drafts || {})) {
       if (!k.startsWith('l:') || !l?.list?.some(c => c.code)) continue // 舊版送出的評語沒有代號
+      if (!l.done) l.doneStep = STAGES.indexOf(stage) + 1 // 完成後再送的評語，會退回完稿階段重新送審
       l.done = true
       for (const c of l.list) { const r = by.get(c.code); if (r) c.result = { status: r.status, note: r.note || '', page: r.page } }
     }
@@ -190,7 +191,8 @@ export class Engine extends EventEmitter {
           const { results, ...rest } = a, questions = a.questions?.length ? a.questions.map(q => (q.current && !q.options?.includes(q.current) ? { ...q, current: undefined } : q)) : noteQuestions(a.note)
           if (new Set(questions.map(q => q.id)).size !== questions.length) return { isError: true, content: [{ type: 'text', text: '題目的 id 不能重複' }] }
           this.waiting = true
-          this.report(results || [])
+          this.report(results || [], a.stage)
+          if (a.pptx) this.store.work = [...new Set([...(this.store.work || []), a.pptx])]
           this.setPending({ type: 'review', ...rest, questions })
           return wait('內容已顯示給使用者。')
         }),

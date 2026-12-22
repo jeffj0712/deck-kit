@@ -11,6 +11,7 @@ import { Deck, splitLine } from '../src/deck.js'
 import { Engine, addText, commentsMessage, isCheckScript, keepsAsIs } from '../src/engine.js'
 import { buildEnv } from '../src/connection.js'
 import { message } from '../src/notify.js'
+import { whole } from '../src/edits.js'
 import { QA } from '../src/qa.js'
 
 const app = path.dirname(path.dirname(fileURLToPath(import.meta.url))), pluginDir = path.join(app, '..', 'plugins', 'deck-kit'), files = path.join(app, 'test', 'files')
@@ -104,4 +105,19 @@ test('通知只寫要做的事，同一件事不重複', () => {
   assert.equal(message({ key: 'running:' }, { status: 'pending', key: 'pending:1' }, p), '有 2 題等你回答')
   assert.equal(message({ key: 'pending:1' }, { status: 'pending', key: 'pending:1' }, p), ''); assert.equal(message({ key: '' }, { status: 'running', key: 'running:' }), '')
   assert.equal(message({ key: '' }, { status: 'pending', key: 'a' }, { type: 'review', stage: 'final' }), '完稿等你審閱')
+})
+
+test('應用產生的製作版與 AI 初稿不算素材；舊 pptx 成為工作檔後不再重轉', { timeout: 60000 }, async t => {
+  const make = w => ['-c', `from pptx import Presentation as P\np=P();p.slides.add_slide(p.slide_layouts[5]).shapes.title.text='${w}';p.save('舊.pptx')`]
+  const { dir, engine, store, sent } = await setup(t, [[use('mcp__deck__request_review', { stage: 'final', pptx: '舊.pptx' }), say('請看')], [say('改好')], [say('好')]])
+  store.drafts['l:舊.pptx'] = { at: 1, step: 5, list: [{ code: 'C1' }] }
+  execFileSync('python3', make('原本'), { cwd: dir }); await engine.send('開始'); assert.ok(store.texts['舊.pptx'].out); assert.equal(store.drafts['l:舊.pptx'].doneStep, store.step)
+  execFileSync('python3', make('新的'), { cwd: dir }); for (const n of ['舊_製作版.pptx', '舊_AI初稿.pptx']) fs.copyFileSync(path.join(dir, '舊.pptx'), path.join(dir, n))
+  await engine.send('再改'); assert.deepEqual(Object.keys(store.texts), ['舊.pptx']); assert.ok(!Object.keys(store.sources).some(n => /_製作版|_AI初稿/.test(n)))
+  assert.ok(fs.readFileSync(path.join(dir, store.texts['舊.pptx'].out), 'utf8').includes('原本')); assert.equal(sent().split('素材文字/舊.pptx.md').length, 2)
+})
+
+test('只寫到一半的 pptx 不當成一份內容，再小也一樣', () => {
+  const end = Buffer.concat([Buffer.from('PK\x05\x06'), Buffer.alloc(18)]), body = n => Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.alloc(n)])
+  for (const n of [400, 90000]) { assert.equal(whole(body(n)), false); assert.equal(whole(Buffer.concat([body(n), end])), true) }
 })

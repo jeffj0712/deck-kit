@@ -283,7 +283,7 @@ function setAnswer(card, v, fromText) {
 function drawQA() {
   const l = [...S.deck.qa].reverse()
   $('main').innerHTML = `<div class="grid narrow">${l.map(e => `<section class="card grid"><div class="split"><h3>${md.inline([e.stage, e.title].filter(Boolean).join('：'))}</h3><span class="dim">${when(e.at)}</span></div>${e.agreed ? `<p class="dim">同時同意了${esc(e.agreed)}</p>` : ''}
-    ${e.comments ? `<ol>${e.comments.map(c => `<li>${c.page ? `P${c.page} ` : ''}${esc(c.object)}：${esc([c.kind, c.text].filter(Boolean).join('，'))}${c.result ? `<div class="res"><b>${esc(c.result.status)}</b> ${esc(c.result.note || '')}</div>` : ''}</li>`).join('')}</ol>` : ''}<dl>${e.items.map(i => `<dt>${md.inline(i.q)}</dt><dd class="pre ${i.a ? '' : 'dim'}">${esc(i.a || '沒有回答')}</dd>`).join('')}${e.extra ? `<dt>其他補充</dt><dd class="pre">${esc(e.extra)}</dd>` : ''}</dl></section>`).join('') || '<div class="card">還沒有紀錄。回答過的問題與送出的評語會依時間列在這裡。</div>'}</div>`
+    ${e.comments ? `<ol>${e.comments.map(c => `<li>${c.page ? `P${c.page} ` : ''}${esc(c.object)}：${esc([c.kind, c.text].filter(Boolean).join('，'))}${c.result ? `<div class="res">AI 回報：<b>${esc(c.result.status)}</b> ${esc(c.result.note || '')}</div>` : ''}</li>`).join('')}</ol>` : ''}<dl>${e.items.map(i => `<dt>${md.inline(i.q)}</dt><dd class="pre ${i.a ? '' : 'dim'}">${esc(i.a || '沒有回答')}</dd>`).join('')}${e.extra ? `<dt>其他補充</dt><dd class="pre">${esc(e.extra)}</dd>` : ''}</dl></section>`).join('') || '<div class="card">還沒有紀錄。回答過的問題與送出的評語會依時間列在這裡。</div>'}</div>`
 }
 
 // ---- 回答與審稿 ----
@@ -618,9 +618,15 @@ function drawEdit(focus) {
   const can = d && rawOf(d), head = d && `<strong>${d.page ? 'P' + d.page + ' ' : ''}${esc(d.object)}</strong>`
   if (d?.edit !== undefined) {
     const again = R.target === 'ghostdeck' && S.deck.files.approval === 'valid'
-    $('edit').innerHTML = `<div class="c on">${head}<textarea id="dt" data-k="${d.k}" aria-label="直接修改這一句">${esc(d.edit)}</textarea>${again ? '<p class="err">ghost deck 已經核准，存檔後要重新核准。</p>' : ''}${/\{ref/.test(d.from) ? '<p class="dim">{ref:…} 是頁碼代碼，請保留。</p>' : ''}<div class="row"><button class="go" data-a="savedirect" ${S.deck.running ? 'disabled' : ''}>存檔</button><button data-a="nodirect">取消</button></div><p class="dim">${S.deck.running ? 'AI 執行中，等這一輪結束才能存檔。' : '直接寫進檔案，會先存一版。下次送出時會告訴 AI。'}</p></div>`
+    $('edit').innerHTML = `<div class="c on">${head}<textarea id="dt" data-k="${d.k}" aria-label="直接修改這一句">${esc(d.edit)}</textarea>${again ? '<p class="err">ghost deck 已經核准，存檔後要重新核准。</p>' : ''}${/\{ref/.test(d.from) ? '<p class="dim">{ref:…} 是頁碼代碼，請保留。</p>' : ''}<div class="row"><button class="go" data-a="savedirect">存檔</button><button data-a="nodirect">取消</button></div><p class="dim" id="dhint"></p></div>`
+    directState()
   } else $('edit').innerHTML = d ? `<div class="c on">${head}<div class="row">${KINDS.map(k => `<button data-kind="${k}" aria-pressed="${d.kind === k}">${k}</button>`).join('')}</div><textarea id="ct" data-k="${d.k}" aria-label="評語" placeholder="${d.kind ? '補充說明（選填）' : '選一個選項，或寫下要怎麼改'}">${esc(d.text)}</textarea><div class="row"><button class="go" data-a="keep">存成評語</button><button data-a="drop">取消</button>${can ? '<button data-a="direct">直接改這一句</button>' : ''}</div><p class="dim">${MOD}+Enter 存成評語，Esc 先收起</p></div>` : ''
   if (d && focus) ($('ct') || $('dt')).focus()
+}
+/** 直接修改時能不能存檔。AI 開始或結束時，不重畫輸入欄也要更新。 */
+function directState() {
+  const b = document.querySelector('[data-a=savedirect]'); if (!b) return
+  b.disabled = S.deck.running; $('dhint').textContent = S.deck.running ? 'AI 執行中，等這一輪結束才能存檔。' : '直接寫進檔案，會先存一版。下次送出時會告訴 AI。'
 }
 /** 這一則對應的原文，可以直接修改時回傳 { text, at }。只有故事線的文字行，以及 ghost deck 的標題與支撐點。 */
 function rawOf(d) {
@@ -667,7 +673,7 @@ function tally(last) {
 }
 /** 沒有寫評語、內容卻有變更的頁面。只看同一個階段，樣板頁之後量產的頁面不算。 */
 function extra(last) {
-  const sl = LINES[R.target] ? [] : slides(); if (!last.done || last.step !== S.deck.step || !last.pages?.length || !sl.length || viewing() || R.key !== nowKey()) return ''
+  const sl = LINES[R.target] ? [] : slides(); if (!last.done || (last.doneStep ?? last.step) !== S.deck.step || !last.pages?.length || !sl.length || viewing() || R.key !== nowKey()) return ''
   const { of } = sentPairs(last, sl), asked = new Set(last.list.flatMap(c => [last.pages[0] && sl[of.indexOf(last.pages.findIndex(x => x.page === c.page))]?.page, c.result?.page]))
   const l = sl.flatMap((s, j) => (!asked.has(s.page) && differs(last, sl, j) ? [`<button class="link" data-goto="${j}">P${s.page}</button>${of[j] < 0 ? '（新增）' : ''}`] : []))
   return l.length ? `<p class="dim">你沒有寫評語、但內容也有變更的頁：${l.slice(0, 12).join('、')}${l.length > 12 ? ` 等 ${l.length} 頁` : ''}</p>` : ''
@@ -676,6 +682,7 @@ function extra(last) {
 const asIs = p => !ans.v._reply?.trim() && (p.questions || []).every(q => { const v = val(q); return !hasAns(q) || (!!q.current && v.p.length === 1 && v.p[0] === q.current && !v.t.trim()) })
 function drawList() {
   if (!$('list')) return
+  directState()
   const ver = viewing()
   if (ver) {
     $('list').innerHTML = `<div class="c on"><strong>第 ${ver.n} 版</strong><span class="dim">${when(ver.at)}</span><p>${esc(ver.label)}</p>${ver.kept ? `<span class="dim">${esc(ver.kept)}</span>` : ''}</div>${ver.notes ? `<div class="card"><h3>這一版依這些評語修改</h3>${noteList(ver.notes)}</div>` : ''}`
@@ -687,7 +694,7 @@ function drawList() {
   const at = c => (c.page ? 'P' + c.page + ' ' : '') + esc(c.object) + (c.kind ? '，' + esc(c.kind) : '')
   $('list').innerHTML = parked.map(c => `<div class="c"><span class="dim"><em>沒寫完</em> ${at(c)}</span>${c.text ? `<p>${esc(c.text)}</p>` : ''}${c.edit !== undefined ? `<p>直接修改：${esc(c.edit)}</p>` : ''}<div class="row"><button data-resume="${c.k}">繼續寫</button><button data-toss="${c.k}">刪除</button></div></div>`).join('')
     + (l.map((c, i) => `<div class="c ${c.id === R.sel ? 'on' : ''}"><span class="dim">${i + 1}．${at(c)}</span>${c.text ? `<p>${esc(c.text)}</p>` : ''}<div class="row"><button data-see="${c.id}">查看</button><button data-edit="${c.id}">修改</button><button data-rm="${c.id}">刪除</button></div></div>`).join('') || (p?.questions?.length || parked.length ? '' : '<p class="dim">還沒有評語。</p>'))
-  $('sent').innerHTML = last ? `<details class="card" id="last" ${R.lastOpen ?? (last.done && last.step === S.deck.step) ? 'open' : ''}><summary>${when(last.at)} 送出的評語（${last.list.length} 則）${tally(last)}</summary><ol>${last.list.map((c, i) => `<li>${c.page ? where(last, c.page) + ' ' : ''}${esc(c.object)}：${esc([c.kind, c.text].filter(Boolean).join('，'))}${outcome(last, c, i)}</li>`).join('')}</ol>${extra(last)}</details>` : ''
+  $('sent').innerHTML = last ? `<details class="card" id="last" ${R.lastOpen ?? (last.done && (last.doneStep ?? last.step) === S.deck.step) ? 'open' : ''}><summary>${when(last.at)} 送出的評語（${last.list.length} 則）${tally(last)}</summary><ol>${last.list.map((c, i) => `<li>${c.page ? where(last, c.page) + ' ' : ''}${esc(c.object)}：${esc([c.kind, c.text].filter(Boolean).join('，'))}${outcome(last, c, i)}</li>`).join('')}</ol>${extra(last)}</details>` : ''
   const paged = R.target && !LINES[R.target], sl = paged ? slides() : [], un = sl.filter(s => !seenState(s).seen).length, un2 = sl.filter(s => { const x = seenState(s); return !x.seen && x.changed }).length
   const ghost = R.target === 'ghostdeck', ok = S.deck.files.approval === 'valid', files = later().length, along = ghost && a && own && asIs(p), label = ghost ? '核准 ghost deck' + (along ? '，並送出回答' : '') : own ? (stage() === 'final' ? '同意完稿' + (a ? '，並送出回答' : '') : a ? '同意，並送出回答' : '同意，繼續下一步') : ''
   const isAsk = p?.type === 'questions', miss = isAsk || own ? missing() : 0, d = R.data[shown()]

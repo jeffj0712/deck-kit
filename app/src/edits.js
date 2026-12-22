@@ -5,7 +5,7 @@ import path from 'node:path'
 
 const sha = b => createHash('sha256').update(b).digest('hex')
 /** pptx 是 zip，結尾記錄還沒寫完時先不讀。 */
-const whole = b => b.length > 22 && b.lastIndexOf(Buffer.from('PK\x05\x06')) > b.length - 66000
+export const whole = b => { const i = b.lastIndexOf(Buffer.from('PK\x05\x06')); return i >= 0 && i > b.length - 66000 }
 
 export class Edits {
   constructor(deck, versions) { Object.assign(this, { deck, versions, seen: null, list: [], told: new Set() }) }
