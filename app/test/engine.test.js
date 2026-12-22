@@ -250,8 +250,26 @@ test('同意卡片附上完整指令與腳本；自動同意不含資料夾外�
   assert.equal((await card('sh a.sh', true, false, () => fs.writeFileSync(path.join(dir, 'gen.py'), 'evil')))[1], 'deny')
   assert.equal((await card('python3 gen.py', true, true))[1], 'allow'); assert.equal(engine.autoRun, true)
   assert.equal((await card('ls sub && python3 gen.py', false))[0], undefined)
-  for (const c of ['cp /etc/hosts .', 'touch ~/x', 'cat ../b.csv', 'ls "$HOME/Desktop"', 'curl https://a.tw', 'cd .. && ls']) assert.ok((await card(c, false))[0]?.auto, c)
+  for (const c of ['cp /etc/hosts .', 'touch ~/x', 'cat ../b.csv', 'ls "$HOME/Desktop"', 'curl https://a.tw', 'cd .. && ls', 'ls / > rootlist.txt', 'rm -rf /', 'rm -rf "/"', 'rm -rf /*', 'ls //', 'open https://a.tw', 'open a.pptx', 'osascript -e x', 'ls "$TMPDIR/"', 'ls ${TMPDIR}', 'cat $X/a', 'cd && ls', 'cd -']) assert.ok((await card(c, false))[0]?.auto, c)
+  for (const c of ['for d in a b; do ls $d/x; done', `python3 -c "print('a/b'.split('/'))"`, 'X=sub; ls "$X/a"', 'echo $?', 'echo a 2>/dev/null', 'python3 -c "open(\'a\').read()"']) assert.equal((await card(c, false))[0], undefined, c)
   const look = (c, body) => { fs.writeFileSync(path.join(dir, 'z.py'), body); return reaches(c, scriptsIn(c, dir, pluginDir), dir) }
   assert.deepEqual(look('python3 z.py', "p='http://schemas.openxmlformats.org/a'\nq='a/b'.split('/')\nf='/System/Library/Fonts/PingFang.ttc'"), { paths: [], net: '' })
   assert.deepEqual(look('python3 z.py', "import requests\nopen('/etc/hosts')"), { paths: ['/etc/hosts'], net: 'requests' })
+})
+
+test('使用者自己放入或修改的 pptx 不會被移走；指令執行期間改寫原有檔案只提醒', { timeout: 90000 }, async t => {
+  const { dir, engine } = await setup(t, [[use('Write', { file_path: 'x.md', content: 'x' })], [say('一')], [use('Bash', { command: 'sh b.sh' })], [say('二')]])
+  const put = (n, s) => fs.writeFileSync(path.join(dir, n), s), read = n => fs.readFileSync(path.join(dir, n), 'utf8')
+  put('ghostdeck.md', GHOST); put('去年.pptx', '舊'); put('b.sh', 'printf AI > 去年.pptx; printf N > 新.pptx')
+  let once
+  engine.on('change', () => { if (!once && fs.existsSync(path.join(dir, 'x.md'))) { once = true; put('我放的.pptx', 'U'); put('去年.pptx', '我改的') } })
+  await engine.send('改稿'); assert.ok(once)
+  assert.deepEqual([read('我放的.pptx'), read('去年.pptx'), engine.store.alerts], ['U', '我改的', undefined])
+  // 同意卡片等待期間放入的檔案也是使用者的
+  engine.on('change', () => { for (const p of engine.permissions.values()) queueMicrotask(() => { if (engine.permissions.has(p.id)) { put('等待時放的.pptx', 'W'); p.done(true, false) } }) })
+  await engine.send('執行')
+  assert.equal(read('等待時放的.pptx'), 'W'); assert.equal(read('去年.pptx'), 'AI'); assert.equal(fs.existsSync(path.join(dir, '新.pptx')), false)
+  assert.deepEqual(engine.store.alerts.map(a => [a.kind, a.name]), [['moved', '新.pptx'], ['changed', '去年.pptx']])
+  engine.versions.restore('去年.pptx', engine.store.alerts[1].n); assert.equal(read('去年.pptx'), '我改的')
+  engine.deck.putBack(engine.store.alerts[0].to, '新.pptx'); assert.equal(read('新.pptx'), 'N')
 })

@@ -148,27 +148,27 @@ export class Deck {
     return out
   }
 
-  /**
-   * 把沒有核准就產生的 pptx 移到 .deck/未核准。before 是執行前的 pptxFiles()；versions 用來還原被改寫的檔案。
-   * 只是複製或改名既有的檔案不算。回傳處理過的檔名。
-   */
-  quarantine(before, versions) {
+  /** 執行前後的差異：{ added, changed }。只是複製或改名既有的檔案不算新增。 */
+  pptxDiff(before, versions) {
     const now = this.pptxFiles(), bad = Object.keys(now).filter(n => now[n] !== before[n])
-    if (!bad.length) return []
-    const read = n => fs.readFileSync(path.join(this.dir, n)), index = versions.read()
-    const known = new Set([...Object.keys(now).filter(n => !bad.includes(n)).map(n => sha(read(n))), ...Object.values(index).flat().map(v => v.hash)])
-    const out = []
-    for (const n of bad) {
-      const data = read(n); if (known.has(sha(data))) continue
-      const box = path.join(this.dir, '.deck', '未核准'); fs.mkdirSync(box, { recursive: true }); this.inside(path.join('.deck', '未核准'))
-      const { name, ext } = path.parse(n); let to, i = 1
-      do { to = path.join(box, name + (i > 1 ? `-${i}` : '') + ext); i++ } while (fs.existsSync(to))
-      fs.writeFileSync(to, data)
-      const last = before[n] && index[n]?.at(-1)
-      if (last) fs.writeFileSync(path.join(this.dir, n), fs.readFileSync(path.join(versions.dir, path.basename(last.file))))
-      else if (!before[n]) fs.rmSync(path.join(this.dir, n))
-      out.push(n)
-    }
-    return out
+    if (!bad.length) return { added: [], changed: [] }
+    const read = n => fs.readFileSync(path.join(this.dir, n))
+    const known = new Set([...Object.keys(now).filter(n => !bad.includes(n)).map(n => sha(read(n))), ...Object.values(versions.read()).flat().map(v => v.hash)])
+    const real = bad.filter(n => !known.has(sha(read(n))))
+    return { added: real.filter(n => !before[n]), changed: real.filter(n => before[n]) }
+  }
+
+  /** 移到 .deck/未核准，不覆蓋同名檔。回傳新的相對路徑。 */
+  setAside(rel) {
+    const from = this.inside(rel), box = path.join(this.dir, '.deck', '未核准')
+    fs.mkdirSync(box, { recursive: true }); this.inside(path.join('.deck', '未核准'))
+    const { name, ext } = path.parse(rel); let to, i = 1
+    do { to = path.join(box, name + (i > 1 ? `-${i}` : '') + ext); i++ } while (fs.existsSync(to))
+    fs.renameSync(from, to); return path.relative(this.dir, to)
+  }
+  putBack(from, rel) {
+    const to = path.join(this.dir, rel); this.inside(path.dirname(rel))
+    if (fs.existsSync(to)) throw new Error('原本的位置已經有同名的檔案，請先移開。')
+    fs.renameSync(this.inside(from), to)
   }
 }

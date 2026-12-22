@@ -34,10 +34,11 @@ export function scriptsIn(cmd, dir, pluginDir) {
 
 const PROGRAMS = ['/bin', '/usr/bin', '/usr/local/bin', '/opt/homebrew/bin', '/dev/null', '/dev/stdout', '/dev/stderr', '/dev/stdin']
 const FONTS = ['/System/Library/Fonts', '/Library/Fonts', '/usr/share/fonts', 'C:\\Windows\\Fonts']
-const NET_CMD = /(?:^|[\s;&|(/])(curl|wget|nc|ncat|ssh|scp|sftp|rsync|ftp|telnet)(?=\s|$)|\b(git\s+(?:push|pull|fetch|clone)|pip3?\s+install|npm\s+(?:i|install|publish)|npx)\b/
+const NET_CMD = /(?:^|[\s;&|(/])(curl|wget|nc|ncat|ssh|scp|sftp|rsync|ftp|telnet)(?=\s|$)|\b(git\s+(?:push|pull|fetch|clone)|pip3?\s+install|npm\s+(?:i|install|publish)|npx)\b|(https?:\/\/(?!schemas\.|www\.w3\.org)[^\s"'`;|&<>()]+)/
 const NET_CODE = /\b(?:import|from)\s+(requests|urllib|http\.client|socket|httpx|aiohttp|smtplib|ftplib)\b|require\(\s*['"](?:node:)?(https?|net)['"]|\b(fetch)\(/
+const APP_CMD = /(?:^|[;&|(\n]|\b(?:sudo|xargs|then|do|exec|nohup)\s)\s*(?:\/usr\/bin\/)?(open|osascript|xdg-open|start|explorer|launchctl|defaults|sudo)(?=\s|$)/g
 
-/** 看起來會碰到資料夾外或網路的地方；空陣列代表沒看出來。allowed 是可以使用的資料夾。 */
+/** 看起來會碰到資料夾外、其他應用或網路的地方；空陣列代表沒看出來。allowed 是可以使用的資料夾。 */
 export function reaches(cmd, scripts, dir, allowed = []) {
   const hits = new Set(), roots = [dir, ...allowed].map(real), ok = [...PROGRAMS, ...FONTS]
   const check = raw => {
@@ -45,20 +46,35 @@ export function reaches(cmd, scripts, dir, allowed = []) {
     if (/^(~|\$\{?HOME\b|%USERPROFILE%)/i.test(p)) p = p.replace(/^(~|\$\{?HOME\}?|%USERPROFILE%)/i, os.homedir())
     const drive = /^[A-Za-z]:[\\/]/.test(p)
     if (p.startsWith('/')) {
-      if (p.startsWith('//') || p === '/' && raw === '/') return
       // 像 /ppt/slides/slide1.xml 這種檔案內部的路徑，不是電腦上的位置
-      if (!fs.existsSync('/' + p.split('/')[1])) return
+      const top = p.split('/').find(Boolean)
+      if (top && !/[*?[{]/.test(top) && !fs.existsSync('/' + top)) return
     } else if (!drive) { if (!/(^|[\\/])\.\.([\\/]|$)/.test(p)) return; p = path.resolve(dir, p) }
     if (ok.some(o => inside(p, o)) || roots.some(r => inside(real(p), r) || inside(p, r)) || /[\\/]deck-kit-(render|review)-\w+/.test(p)) return
     hits.add(raw)
   }
-  for (const m of cmd.matchAll(/(?:^|[\s"'=:(<>])((?:\/|~|\.\.|\$\{?HOME|[A-Za-z]:[\\/])[^\s"'`;|&<>(),]*|[^\s"'`;|&<>(),=]*\/\.\.(?:\/[^\s"'`;|&<>(),]*)?)/g)) check(m[1])
+  // shell 語法：指令本身與 .sh 腳本
+  const shell = text => {
+    for (const m of text.matchAll(/(^|[\s"'=:(<>])((?:\/|~|\.\.|\$\{?HOME|[A-Za-z]:[\\/])[^\s"'`;|&<>(),]*|[^\s"'`;|&<>(),=]*\/\.\.(?:\/[^\s"'`;|&<>(),]*)?)/g)) {
+      if (m[1] === ':' && m[2].startsWith('//')) continue // 網址
+      if (/^\/+$/.test(m[2]) && /["']/.test(m[1]) && /[(,+]\s*$/.test(text.slice(0, m.index))) continue // 程式裡的分隔字元，例如 split('/')
+      check(m[2])
+    }
+    const own = new Set(['HOME', 'PWD', ...[...text.matchAll(/(?:^|[\s;&|(])(\w+)=|\bfor\s+(\w+)\s+in\b|\bread\s+(?:-\w+\s+)*(\w+)/g)].flatMap(m => m.slice(1).filter(Boolean))])
+    for (const m of text.matchAll(/\$\{?([A-Za-z_]\w*)\}?(?=["']?(?:[/\s;|&]|$))/g)) if (!own.has(m[1]) && (/^(TMPDIR|TMP|TEMP|OLDPWD)$/.test(m[1]) || text[m.index + m[0].length] === '/')) hits.add(m[0])
+    if (/(?:^|[;&|(\n])\s*cd\s*(?:-\s*)?(?=$|[;&|\n])/.test(text)) hits.add('cd')
+    for (const m of text.matchAll(APP_CMD)) hits.add(`${m[1]}（會操作其他應用或系統）`)
+  }
+  shell(cmd)
   for (const s of scripts) {
     if (path.isAbsolute(s.path)) hits.add(s.path)
     if (s.cut) hits.add(`${s.path}（太長，沒有全部檢查）`)
-    for (const m of s.text.matchAll(/["'`]((?:\/|~|\.\.|[A-Za-z]:[\\/])[^"'`\n]*)["'`]/g)) check(m[1])
-    if (/\.(sh|bash|zsh|command)$/i.test(s.path)) for (const m of s.text.matchAll(/(?:^|[\s=])((?:\/|~|\.\.\/|\$\{?HOME)[^\s"'`;|&<>()]*)/gm)) if (!/^\/bin\/|^\/usr\/bin\//.test(m[1])) check(m[1])
+    if (/\.(sh|bash|zsh|command)$/i.test(s.path)) { shell(s.text.replace(/^#.*$/gm, '')); continue }
+    for (const m of s.text.matchAll(/["'`]((?:\/|~|\.\.|[A-Za-z]:[\\/])[^"'`\n]*)["'`]/g)) if (!/^(\/+|~)$/.test(m[1]) && !m[1].startsWith('//')) check(m[1])
+    if (/\b(?:listdir|walk|scandir|Path|rmtree|glob|chdir|readdirSync|rmSync)\(\s*["'](?:\/|~)["']/.test(s.text)) hits.add(`${s.path}：/`)
     if (/Path\.home\(|expanduser\(|homedir\(/.test(s.text)) hits.add(`${s.path}：使用者資料夾`)
+    const app = /subprocess|os\.system|child_process/.test(s.text) && /["'](osascript|open|xdg-open)(?=["'\s])/.exec(s.text)
+    if (app) hits.add(`${app[1]}（會操作其他應用或系統）`)
   }
   const net = NET_CMD.exec(cmd) || [cmd, ...scripts.map(s => s.text)].map(t => NET_CODE.exec(t)).find(Boolean) || scripts.filter(s => /sh$/i.test(s.path)).map(s => NET_CMD.exec(s.text)).find(Boolean)
   return { paths: [...hits].slice(0, 8), net: net ? net.slice(1).find(Boolean) : '' }

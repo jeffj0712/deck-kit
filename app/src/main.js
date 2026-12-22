@@ -118,7 +118,7 @@ function snapshot() {
   if (cur) {
     const { engine, store } = cur
     s.deck = {
-      dir: cur.dir, name: path.basename(cur.dir), files: cur.files, versions: engine.versions.list(), qa: cur.qa.read(), fileError: cur.fileError, running: engine.running, queue: engine.queue.map(q => q.shown || ''), autoRun: engine.autoRun,
+      dir: cur.dir, name: path.basename(cur.dir), files: cur.files, versions: engine.versions.list(), qa: cur.qa.read(), fileError: cur.fileError, running: engine.running, queue: engine.queue.map(q => q.shown || ''), autoRun: engine.autoRun, alerts: store.alerts || [],
       log: store.log, pending: store.pending, drafts: store.drafts || {}, cost: store.cost || 0, started: !!store.sessionId || store.log.length > 0,
       permissions: [...engine.permissions.values()].map(({ done, ...p }) => p),
     }
@@ -290,8 +290,9 @@ const handlers = {
       await refresh()
       if (c.fileError) throw new Error('讀不到簡報資料夾，沒有核准：' + c.fileError)
       const file = own && p.pptx, f = c.files.pptx.find(x => x.path === file)
-      if (file && (!f || c.loaded.get(file) !== stamp(c, file))) throw new Error('這份 pptx 還沒有成功載入，不能同意。')
+      if (file && !f) throw new Error('找不到這份 pptx，不能同意。')
       if (!shown || (file ? f.mtime : c.files.hash[target]) !== shown) throw new Error('檔案在你看過之後有變更，已重新載入。請看過標示「有修改」的地方再核准。')
+      if (file && c.loaded.get(file) !== stamp(c, file)) throw new Error('這份 pptx 還沒有成功載入，不能同意。')
       if (c.store.pending !== p || c.engine.running) throw new Error('狀態已經改變，請再確認一次。')
       if (target === 'ghostdeck') {
         const msg = await c.deck.approve(c.store.sessionId, shown)
@@ -306,6 +307,17 @@ const handlers = {
     await refresh(); return snapshot()
   },
   permit({ id, ok, all }) { need().engine.permit(id, !!ok, !!all) },
+  /** 處理「核准前出現 pptx」的提醒。do：open 開啟位置、back 放回、restore 還原成執行前、ok 保留現狀。 */
+  async alert({ id, action }) {
+    const c = need(), a = c.store.alerts?.find(x => x.id === id); if (!a) return snapshot()
+    if (action === 'open') { const err = await shell.openPath(path.dirname(c.deck.inside(a.to || a.name))); if (err) throw new Error(err); return snapshot() }
+    if (action !== 'ok' && c.engine.running) throw new Error('AI 執行中，請等這一輪結束或先停止。')
+    if (action === 'back') c.deck.putBack(a.to, a.name)
+    if (action === 'restore') c.engine.versions.restore(a.name, a.n)
+    if (action !== 'ok') c.engine.log('info', action === 'back' ? `已把 ${a.name} 放回簡報資料夾` : `已把 ${a.name} 還原成指令執行前的內容`)
+    c.store.alerts = c.store.alerts.filter(x => x !== a); c.save()
+    await refresh(); return snapshot()
+  },
   askAgain() { need().engine.autoRun = false; return snapshot() },
   stop() { need().engine.stop() },
   async pptx(rel) {

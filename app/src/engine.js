@@ -74,6 +74,7 @@ export class Engine extends EventEmitter {
     this.running = false
     this.permissions = new Map()
     this.autoRun = false
+    this.commands = new Set() // 執行中的指令
     this.queue = []
   }
 
@@ -146,11 +147,17 @@ export class Engine extends EventEmitter {
     if (WRITE_TOOLS.has(input.tool_name) || /^(Bash|PowerShell|Skill)$/.test(input.tool_name)) {
       const r = await this.deck.gate({ ...input, hook_event_name: 'PreToolUse' })
       if (r.deny) return deny(r.deny)
+      if (/^(Bash|PowerShell)$/.test(input.tool_name)) {
+        if (!this.commands.size) this.watch()
+        this.commands.add(input.tool_use_id)
+        const c = String(input.tool_input?.command || '')
+        if (input.tool_input?.run_in_background || /(^|[^&>])&(?![&>\d])|\b(nohup|setsid|disown)\b/.test(c)) this.background = true
+      }
     }
     return {}
   }
 
-  async canUse(name, input, { signal }) {
+  async canUse(name, input, { signal, toolUseID }) {
     const allow = { behavior: 'allow', updatedInput: input }
     if (name.startsWith('mcp__deck__')) return allow
     const p = input.file_path || input.notebook_path || input.path
@@ -169,6 +176,8 @@ export class Engine extends EventEmitter {
         if (!this.permissions.delete(id)) return
         const same = !ok || JSON.stringify(look()) === JSON.stringify(scripts)
         if (ok && same && all && shell) this.autoRun = true
+        if (shell && !(ok && same)) this.finished(toolUseID) // 沒有執行
+        else if (shell && this.commands.size <= 1) this.watch() // 等待同意期間使用者可能自己動過檔案
         resolve(ok && same ? allow : { behavior: 'deny', message: same ? '使用者不同意執行這個動作。' : '等待同意期間腳本內容有變更，沒有執行。請重新執行，讓使用者看到新的內容。' })
         this.emit('change')
       }
@@ -197,18 +206,32 @@ export class Engine extends EventEmitter {
     return typeof content === 'string' ? `${content}\n\n${text}` : [...content, { type: 'text', text }]
   }
 
-  /** 沒有有效核准時，指令不該產生 pptx。關卡看不出來的寫法（例如包在另一支腳本裡）在這裡攔下。 */
-  guard() {
+  /**
+   * 沒有有效核准時，指令不該產生 pptx。關卡看不出來的寫法（例如包在另一支腳本裡）在這裡攔下。
+   * 只看指令執行期間的變動：watch 在執行前記下狀態，guard 在執行後比對。其他時間的變動是使用者自己做的，不處理。
+   */
+  watch() {
+    if (this.deck.approved()) { this.base = null; return }
+    try { this.versions.saveAll('執行指令前'); this.base = this.deck.pptxFiles() } catch (e) { this.base = null; this.log('error', '無法檢查 pptx 是否經過核准：' + e.message) }
+  }
+  /** move 為 false 時分不清是不是使用者放的，只提醒。原有的檔案一律不動，由使用者決定要不要還原。 */
+  guard(move) {
+    if (!this.base) return []
     try {
-      const bad = this.deck.approved() ? [] : this.deck.quarantine(this.base, this.versions)
+      const { added, changed } = this.deck.approved() ? { added: [], changed: [] } : this.deck.pptxDiff(this.base, this.versions), index = this.versions.read()
+      const alerts = [...added.map(n => ({ kind: move ? 'moved' : 'unsure', name: n, to: move ? this.deck.setAside(n) : undefined })), ...changed.map(n => ({ kind: 'changed', name: n, n: index[n]?.at(-1)?.n }))]
       this.base = this.deck.pptxFiles()
-      if (bad.length) this.log('error', `${bad.join('、')} 在 ghost deck 核准前就產生或改寫，沒有採用。檔案已移到簡報資料夾的 .deck/未核准。`)
-      return bad
+      if (alerts.length) this.store.alerts = [...(this.store.alerts || []).filter(a => !alerts.some(x => x.name === a.name && x.kind === a.kind && a.kind !== 'moved')), ...alerts.map(a => ({ id: randomUUID(), ...a }))]
+      for (const a of alerts) this.log('error', { moved: `${a.name} 在 ghost deck 核准前由指令產生，已先移到 .deck/未核准。`, changed: `${a.name} 在 ghost deck 核准前，於指令執行期間被改寫。檔案沒有移動。`, unsure: `ghost deck 還沒核准，資料夾裡出現了 ${a.name}。檔案沒有移動。` }[a.kind])
+      return alerts
     } catch (e) { this.log('error', '無法檢查 pptx 是否經過核准：' + e.message); return [] }
   }
+  finished(id) { if (this.commands.delete(id) && !this.commands.size && !this.background) this.base = null }
   postTool(input) {
-    const bad = /^(Bash|PowerShell)$/.test(input.tool_name) ? this.guard() : []
-    return bad.length ? { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: `ghost deck 還沒有經過使用者核准，${bad.join('、')} 已被移走，沒有採用。不要用其他方式產生 pptx，請先呼叫 request_review 請使用者核准。` } } : {}
+    if (!/^(Bash|PowerShell)$/.test(input.tool_name)) return {}
+    const bad = this.guard(true).map(a => a.name)
+    this.finished(input.tool_use_id)
+    return bad.length ? { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: `ghost deck 還沒有經過使用者核准，但指令產生或改寫了 ${bad.join('、')}。新產生的已被移走，沒有採用。不要用其他方式產生 pptx，請先呼叫 request_review 請使用者核准。` } } : {}
   }
 
   /**
@@ -227,7 +250,7 @@ export class Engine extends EventEmitter {
       const text = `（畫面上的「${this.store.pending.title || '審閱'}」還在等使用者處理，這則訊息不是它的回答。內容不需要更動時，不必重新提問或送審。）`
       content = typeof content === 'string' ? `${content}\n\n${text}` : [...content, { type: 'text', text }]
     }
-    try { this.base = this.deck.pptxFiles() } catch { this.base = {} }
+    this.base = null; this.commands.clear(); this.background = false
     let finish
     const finished = new Promise(r => { finish = r })
     const input = (async function * () {
@@ -265,6 +288,8 @@ export class Engine extends EventEmitter {
             if (b.type === 'text' && b.text.trim()) this.log(m.error ? 'error' : 'ai', b.text)
             else if (b.type === 'tool_use' && !b.name.startsWith('mcp__deck__')) this.log('tool', describe(b, this.deck.dir))
           }
+        } else if (m.type === 'user' && Array.isArray(m.message.content)) {
+          for (const b of m.message.content) if (b.type === 'tool_result') this.finished(b.tool_use_id)
         } else if (m.type === 'result') {
           sawResult = true
           if (m.total_cost_usd) this.store.cost = m.total_cost_usd
@@ -278,7 +303,7 @@ export class Engine extends EventEmitter {
     } finally {
       finish()
       for (const p of [...this.permissions.values()]) p.done(false)
-      this.guard()
+      if (this.commands.size || this.background) this.guard(false) // 指令中斷或在背景執行，分不清是誰改的
       try {
         const { failed } = this.versions.saveAll(roundLabel(shown))
         if (failed.length) this.log('error', '無法存下版本：' + failed.join('；'))

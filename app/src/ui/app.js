@@ -49,7 +49,7 @@ function render(soft) {
   drawHead(); drawNotice(); drawPermit()
   // 使用者正在輸入時不重畫主畫面，避免打到一半的字不見
   const a = document.activeElement
-  if (soft && $('main').contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && $('main').dataset.view === view) { if (view === 'chat') drawLog(); return }
+  if (soft && $('main').contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && $('main').dataset.view === view) { if (view === 'chat') drawLog(); if (view === 'review') drawList(); return }
   $('main').dataset.view = view
   ;({ home: drawHome, settings: drawSettings, chat: drawChat, review: drawReview, qa: drawQA })[view]()
 }
@@ -58,7 +58,10 @@ const go = v => { sync(); document.activeElement?.blur(); view = v; render() }
 function drawNotice() {
   const p = S.deck?.pending, on = p && R.wait === p.id
   $('notice').innerHTML = on ? `<span>AI 已完成這一輪，${p.type === 'questions' ? `有 ${p.questions.length} 題等你回答` : '等你審閱新的內容'}。你正在寫的內容會保留。</span><button class="go">查看</button>` : ''
+  const b = (a, x, t) => `<button data-alert="${a.id}" data-act="${x}">${t}</button>`
+  $('alerts').innerHTML = (S.deck?.alerts || []).map(a => `<div><span>${{ moved: `ghost deck 還沒核准，AI 的指令就產生了「${esc(a.name)}」，已先移走。如果是你自己放的，請放回。`, changed: `ghost deck 還沒核准，「${esc(a.name)}」在 AI 執行指令時被改寫。檔案沒有移動，請確認是不是你改的。`, unsure: `ghost deck 還沒核准，資料夾裡出現了「${esc(a.name)}」。檔案沒有移動，請確認是不是你放的。` }[a.kind]}</span>${a.kind === 'moved' ? b(a, 'back', '放回資料夾') : a.kind === 'changed' && a.n ? b(a, 'restore', '還原成執行前') : ''}${b(a, 'open', '開啟位置')}${b(a, 'ok', a.kind === 'moved' ? '不需要，關閉提醒' : '保留現狀')}</div>`).join('')
 }
+$('alerts').onclick = e => { const d = e.target.dataset; if (d.alert) update('alert', { id: d.alert, action: d.act }) }
 $('notice').onclick = e => { if (e.target.closest('button') && S.deck?.pending) go(pendingView(S.deck.pending)) }
 
 function drawHead() {
@@ -389,6 +392,7 @@ function drawList() {
   const ghost = R.target === 'ghostdeck', ok = S.deck.files.approval === 'valid', label = ghost ? '核准 ghost deck' : own ? (a ? '同意，並送出回答' : '同意，繼續下一步') : ''
   const isAsk = p?.type === 'questions', miss = isAsk || own ? missing() : 0, d = R.data[shown()]
   const stop = run ? 'AI 執行中。' : R.wait ? 'AI 有新的內容，請先按上方的「查看」。' : R.draft ? '有一則評語正在寫，請先存成評語或取消。' : l.length ? '有評語還沒送出。' : parked.length ? `有 ${parked.length} 則評語沒寫完。` : ghost && a ? '有回答還沒送出。' : own && miss ? `還有 ${miss} 題必填沒有回答。`
+    : S.deck.alerts.some(x => x.name === R.target && x.kind !== 'moved') ? '這份 pptx 在核准前被改寫，請先處理上方的提醒。'
     : paged && !sl.length ? (d?.loading ? '投影片畫面還沒產生好。' : '讀不到這份檔案，不能同意。') : R.key !== nowKey() ? '檔案有更新，正在重新載入。' : un ? `還有 ${un} 頁未看${un2 ? `，其中 ${un2} 頁有修改` : ''}。` : ''
   const why = stop || (ghost ? (S.deck.files.todo ? `有 ${S.deck.files.todo} 處「待補」，核准後會照樣標示。` : '核准後才會開始產生 pptx。') : a ? '只送出回答時，AI 會調整後再請你審一次。' : '')
   const names = rest.map(x => `${esc(nameOf(x.target))} ${x.n + x.u} 則${x.n ? x.u ? `（${x.u} 則沒寫完）` : '' : '（沒寫完）'}`).join('、'), sendable = rest.some(x => x.n)
