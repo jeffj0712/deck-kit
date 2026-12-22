@@ -14,7 +14,7 @@ test('行內格式：中文標點旁的粗體、檔名底線、程式碼內不�
 test('原文的 HTML 與危險連結只當文字', () => {
   assert.doesNotMatch(md.block('<img src=x onerror=alert(1)>\n\n```\n<script>\n```\n|<b>|b|\n|-|-|\n|<i>|`<u>`|'), /<(img|script|b|i|u)\b/)
   assert.doesNotMatch(md.inline('[x](javascript:alert(1)) [y](http://a.b) [z](https://a.b/"onclick="x)'), /javascript:[^<]*"|href="http:|"onclick/)
-  assert.match(md.inline('[文件](https://a.b/c_d*e*)'), /<a href="https:\/\/a\.b\/c_d\*e\*" target="_blank" rel="noreferrer">文件<\/a>/)
+  assert.match(md.inline('[文件](https://a.b/c_d*e*)'), /<a href="https:\/\/a\.b\/c_d\*e\*" target="_blank" rel="noreferrer">文件<\/a><span class="dom">（a\.b）<\/span>/)
   assert.equal(md.inline('\x000\x00'), '0')
 })
 test('區塊：標題、巢狀清單、表格、引用、分隔線', () => {

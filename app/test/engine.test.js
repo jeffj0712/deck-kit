@@ -7,8 +7,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mock } from './mock-api.js'
 import { Deck } from '../src/deck.js'
-import { Engine, answersMessage, commentsMessage, isCheckScript, isRenderOutput, noteQuestions, reviewReply, roundLabel } from '../src/engine.js'
+import { Engine, answersMessage, commentsMessage, isCheckScript, isRenderOutput, noteQuestions, reviewReply, roundLabel, searchOutside } from '../src/engine.js'
 import { reaches, scriptsIn } from '../src/command.js'
+import { Sources } from '../src/sources.js'
 import { QA, parseAnswers } from '../src/qa.js'
 import { WRAPPER, buildEnv } from '../src/connection.js'
 
@@ -329,4 +330,39 @@ test('失敗的訊息不留在 AI 的對話裡；關閉提醒或改送別的訊�
   await engine.send('你好嗎', '你好嗎'); assert.deepEqual(got, [{ text: '評語丙' }])
   assert.equal(times('評語丙'), 0); assert.equal(times('評語乙'), 1); assert.equal(times('二好'), 1)
   await engine.send('接著', '接著'); assert.equal(times('你好嗎'), 1); assert.equal(times('評語丙'), 0)
+})
+
+test('原始素材有備份，AI 改寫前要先同意；指令改寫時會提醒，可以還原', { timeout: 90000 }, async t => {
+  const { dir, engine } = await setup(t, [[use('Write', { file_path: 'out.txt', content: '甲' })], [use('Read', { file_path: 'FSD.txt' })], [use('Write', { file_path: 'FSD.txt', content: '蓋掉' })], [use('Bash', { command: 'echo 指令 > 數據.csv; echo x >> out.txt' })], [say('好')], [use('Write', { file_path: 'out.txt', content: '乙' })], [say('好')]])
+  const asked = [], f = n => path.join(dir, n), read = n => fs.readFileSync(f(n), 'utf8')
+  fs.writeFileSync(f('FSD.txt'), '原文'); fs.writeFileSync(f('數據.csv'), '1,2')
+  engine.on('change', () => { for (const p of engine.permissions.values()) queueMicrotask(() => { if (engine.permissions.has(p.id)) { asked.push([p.tool, p.source]); p.done(p.shell) } }) })
+  await engine.send('做', '做')
+  assert.deepEqual(asked, [['Write', true], ['Bash', false]]); assert.equal(read('FSD.txt'), '原文')
+  assert.deepEqual(engine.store.alerts.map(a => [a.kind, a.name, a.backup]), [['source', '數據.csv', true]])
+  const log = engine.store.log.filter(l => l.kind === 'tool')
+  assert.match(log.find(l => /FSD/.test(l.detail) && l.state)?.state, /不同意/); assert.equal(log.at(-1).state, '你已同意'); assert.match(log.at(-1).detail, /echo 指令/)
+  fs.writeFileSync(f('新素材.txt'), '後來加的') // 兩輪之間由使用者放入
+  await engine.send('繼續', '繼續')
+  assert.equal(asked.length, 2); assert.equal(read('out.txt'), '乙') // AI 自己產生的檔案不必問
+  assert.ok(engine.sources.has('新素材.txt')); assert.equal(engine.sources.has('out.txt'), false)
+  engine.sources.restore('數據.csv'); assert.equal(read('數據.csv'), '1,2') // 沒處理提醒前，備份不會被蓋掉
+})
+
+test('舊版的簡報不會把 AI 產生的檔案當成素材', async t => {
+  const { dir } = await setup(t, []), store = {}
+  for (const n of ['FSD.txt', 'gen.py']) fs.writeFileSync(path.join(dir, n), n)
+  new Sources(dir, store).begin(['FSD.txt']); assert.deepEqual(Object.keys(store.sources), ['FSD.txt'])
+})
+
+test('搜尋檔名或內容時，資料夾外要先詢問', () => {
+  const d = path.join(app, 'src'), out = (n, i) => !!searchOutside(n, i, d)
+  assert.equal(out('Glob', { pattern: '**/*.js' }), false); assert.equal(out('Glob', { pattern: d + '/**/*.js' }), false); assert.equal(out('Grep', { pattern: '\\.\\./', glob: '*.js' }), false)
+  for (const i of [{ pattern: '../*' }, { pattern: '/etc/*' }, { pattern: '{a,/etc}/*' }, { pattern: 'ui/../../*' }, { pattern: '*', path: '..' }, { pattern: '~/*' }]) assert.equal(out('Glob', i), true, JSON.stringify(i))
+})
+
+test('搜尋資料夾外不會自動放行', { timeout: 60000 }, async t => {
+  const { api, engine } = await setup(t, [[use('Glob', { pattern: os.tmpdir() + '/*' })], [say('好')]]), asked = []
+  engine.on('change', () => { for (const p of engine.permissions.values()) queueMicrotask(() => { asked.push(p.outside); p.done(false) }) })
+  await engine.send('找', '找'); assert.deepEqual(asked, [[os.tmpdir() + '/*']]); assert.doesNotMatch(results(api).join(), /deck-app-/)
 })

@@ -8,6 +8,7 @@ import { query, tool, createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { Versions } from './versions.js'
 import { reaches, scriptsIn } from './command.js'
+import { Sources } from './sources.js'
 
 const GUIDE = `
 你在桌面應用「簡報審稿台」裡執行 deck-kit 簡報流程。使用者看到的是卡片與投影片畫面，不是終端機。以下規則優先於 deck-kit skill 裡的對應說明：
@@ -20,6 +21,7 @@ const GUIDE = `
 - 目前工作目錄就是簡報資料夾，所有檔案都放在這裡。產生 pptx 時，把程式存成這個資料夾裡的 .py 檔，用 python-pptx 製作後再執行。
 - 整份簡報只用一個 pptx 檔名：樣板頁、量產、依評語修改都寫進同一個檔，直接覆寫，不要加版本號、另存新檔或自行備份；應用每輪都會自動存版本，使用者可以還原。流程規定的「_製作版」「_發布版」「_AI初稿」各保留一份，重做時覆寫。
 - 訊息提到使用者手動改過 pptx 時，以目前的檔案為底修改，不要重新產生而蓋掉使用者的修改。
+- 使用者放進資料夾的原始素材只能讀取，不要改寫、改名或刪除。需要整理素材時另存新檔。
 - 評語只有類型、沒有文字時，依類型和圈選位置判斷怎麼改；要用到素材沒有的數字或事實時標「待補」，不要自行編寫。
 - 一般回覆保持簡短，用繁體中文與台灣商業用語。`
 
@@ -31,6 +33,9 @@ const QUESTIONS = z.array(z.object({
   multi: z.boolean().optional().describe('可以複選'),
   required: z.boolean().optional(),
 }))
+
+/** 流程階段。store.step：0 開工提問，1 到 4 對應這裡，5 完成。 */
+export const STAGES = ['storyline', 'ghostdeck', 'template', 'final']
 
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep'])
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
@@ -46,6 +51,16 @@ function real(p) {
   }
 }
 const within = (p, root) => { const a = real(p), b = real(root); return a === b || a.startsWith(b + path.sep) }
+
+/** 搜尋的樣式會不會找到資料夾外。回傳要詢問的位置；空字串代表只在資料夾內。 */
+export function searchOutside(name, input, dir, allowed = []) {
+  const ok = p => [dir, ...allowed].some(r => within(p, r)), base = path.resolve(dir, input.path || '.')
+  if (!ok(base)) return base
+  const g = String((name === 'Glob' ? input.pattern : input.glob) || '')
+  if (/(^|[\\/{,])\.\.([\\/},]|$)|[{,]\s*([\\/~]|[A-Za-z]:)|^~/.test(g)) return g
+  if (!path.isAbsolute(g) && !/^[A-Za-z]:[\\/]/.test(g)) return ''
+  return ok(g.split(/[*?[{]/)[0] || '/') ? '' : g
+}
 
 /** 縮圖與審稿匯出的暫存資料夾（render_deck.py、export_deck.py 建立）。先還原連結再比對，避免借連結讀到別處。 */
 export function isRenderOutput(p, tmp = os.tmpdir()) {
@@ -71,6 +86,7 @@ export class Engine extends EventEmitter {
     Object.assign(this, { deck, env, model, store, cliPath })
     store.log ||= []
     this.versions = new Versions(deck)
+    this.sources = new Sources(deck.dir, store)
     this.running = false
     this.permissions = new Map()
     this.autoRun = false
@@ -95,7 +111,9 @@ export class Engine extends EventEmitter {
       if (Object.keys(kept).length) this.store.drafts[id] = kept
       delete this.store.drafts[old.id]
     }
-    this.store.pending = { id, ...p }; this.store.done = false; this.changed()
+    this.store.pending = { id, ...p }; this.store.done = false
+    if (p.type === 'review') this.store.step = STAGES.indexOf(p.stage) + 1
+    this.changed()
   }
 
   tools() {
@@ -144,6 +162,7 @@ export class Engine extends EventEmitter {
   async preTool(input) {
     const deny = r => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: r } })
     if (this.waiting && !/^mcp__deck__/.test(input.tool_name)) return deny('正在等使用者回覆，請結束這一輪。')
+    if (/^(Glob|Grep)$/.test(input.tool_name) && searchOutside(input.tool_name, input.tool_input || {}, this.deck.dir, [this.deck.pluginDir])) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: '搜尋範圍在簡報資料夾以外' } }
     if (WRITE_TOOLS.has(input.tool_name) || /^(Bash|PowerShell|Skill)$/.test(input.tool_name)) {
       const r = await this.deck.gate({ ...input, hook_event_name: 'PreToolUse' })
       if (r.deny) { this.mark(input.tool_use_id, '關卡擋下，未執行'); return deny(r.deny) }
@@ -161,21 +180,25 @@ export class Engine extends EventEmitter {
     const allow = { behavior: 'allow', updatedInput: input }
     if (name.startsWith('mcp__deck__')) return allow
     const p = input.file_path || input.notebook_path || input.path
-    if (READ_TOOLS.has(name) && (!p || within(path.resolve(this.deck.dir, p), this.deck.dir) || within(p, this.deck.pluginDir))) return allow
+    const far = /^(Glob|Grep)$/.test(name) ? searchOutside(name, input, this.deck.dir, [this.deck.pluginDir]) : ''
+    if (READ_TOOLS.has(name) && !far && (!p || within(path.resolve(this.deck.dir, p), this.deck.dir) || within(p, this.deck.pluginDir))) return allow
     if (name === 'Read' && p && isRenderOutput(path.resolve(this.deck.dir, p))) return allow
-    if (WRITE_TOOLS.has(name) && p && within(path.resolve(this.deck.dir, p), this.deck.dir)
+    const source = WRITE_TOOLS.has(name) && p && this.sources.has(path.relative(real(this.deck.dir), real(path.resolve(this.deck.dir, p))))
+    if (!source && WRITE_TOOLS.has(name) && p && within(path.resolve(this.deck.dir, p), this.deck.dir)
       && !path.relative(real(this.deck.dir), real(path.resolve(this.deck.dir, p))).split(path.sep).includes('.claude')) return allow
     const shell = name === 'Bash' || name === 'PowerShell', cmd = String(input.command || '')
-    if (shell && isCheckScript(cmd, this.deck.pluginDir)) return allow
+    if (shell && isCheckScript(cmd, this.deck.pluginDir)) { this.mark(toolUseID, '唯讀檢查，不需同意'); return allow }
     const look = () => (shell ? scriptsIn(cmd, this.deck.dir, this.deck.pluginDir) : [])
     const scripts = look(), out = shell ? reaches(cmd, scripts, this.deck.dir, [this.deck.pluginDir, ...(this.toolDirs || [])]) : { paths: [], net: '' }
-    if (shell && this.autoRun && !out.paths.length && !out.net) return allow
+    if (shell && this.autoRun && !out.paths.length && !out.net) { this.mark(toolUseID, '自動同意'); return allow }
     const id = randomUUID()
     return new Promise(resolve => {
       const done = (ok, all) => {
         if (!this.permissions.delete(id)) return
         if (!ok) { this.mark(toolUseID, '你不同意，未執行'); this.denied = input.description || (shell ? cmd.slice(0, 80) : `${name} ${p || ''}`) }
+        else this.mark(toolUseID, '你已同意')
         const same = !ok || JSON.stringify(look()) === JSON.stringify(scripts)
+        if (!same) this.mark(toolUseID, '腳本內容有變更，未執行')
         if (ok && same && all && shell) this.autoRun = true
         if (shell && !(ok && same)) this.finished(toolUseID) // 沒有執行
         else if (shell && this.commands.size <= 1) this.watch() // 等待同意期間使用者可能自己動過檔案
@@ -183,7 +206,7 @@ export class Engine extends EventEmitter {
         this.emit('change')
       }
       const detail = shell ? cmd : p ? [p, input.content ?? input.new_string].filter(Boolean).join('\n\n') : JSON.stringify(input, null, 1)
-      this.permissions.set(id, { id, tool: name, shell, detail, scripts, outside: out.paths, net: out.net, auto: shell && this.autoRun, why: input.description || '', done })
+      this.permissions.set(id, { id, tool: name, shell, detail, scripts, source, outside: far ? [far] : out.paths, net: out.net, auto: shell && this.autoRun, why: input.description || '', done })
       signal?.addEventListener('abort', () => done(false))
       this.emit('change')
     })
@@ -228,7 +251,11 @@ export class Engine extends EventEmitter {
     } catch (e) { this.log('error', '無法檢查 pptx 是否經過核准：' + e.message); return [] }
   }
   /** 在對話紀錄標出這個動作的結果。 */
-  mark(id, state) { const l = id && this.store.log.findLast(x => x.id === id); if (l) l.state = state; else if (id) this.marks.set(id, state) }
+  mark(id, state, failed) {
+    if (!id) return
+    const l = this.store.log.findLast(x => x.id === id), v = { state: state ?? l?.state ?? this.marks.get(id)?.state, failed: failed || undefined }
+    if (l) Object.assign(l, v); else this.marks.set(id, v)
+  }
   finished(id) { if (this.commands.delete(id) && !this.commands.size && !this.background) this.base = null }
   postTool(input) {
     if (!/^(Bash|PowerShell)$/.test(input.tool_name)) return {}
@@ -255,6 +282,7 @@ export class Engine extends EventEmitter {
     this.store.halt = null; this.store.active = { back, again, tip }
     if (shown) this.log('user', shown); else this.changed()
     content = this.keepEdits(content)
+    try { this.sources.begin(this.legacySources()) } catch (e) { this.log('error', '無法備份素材：' + e.message) }
     if (this.store.pending) {
       const text = `（畫面上的「${this.store.pending.title || '審閱'}」還在等使用者處理，這則訊息不是它的回答。內容不需要更動時，不必重新提問或送審。）`
       content = typeof content === 'string' ? `${content}\n\n${text}` : [...content, { type: 'text', text }]
@@ -304,10 +332,10 @@ export class Engine extends EventEmitter {
           this.retry = null; touched = true; this.store.rewind = null; if (this.store.active) this.store.active.touched = true
           for (const b of m.message.content) {
             if (b.type === 'text' && b.text.trim()) this.log('ai', b.text)
-            else if (b.type === 'tool_use' && !b.name.startsWith('mcp__deck__')) { this.log('tool', describe(b, this.deck.dir), { id: b.id, state: this.marks.get(b.id) }) }
+            else if (b.type === 'tool_use' && !b.name.startsWith('mcp__deck__')) { this.log('tool', describe(b, this.deck.dir), { id: b.id, detail: detailOf(b, this.deck.dir), ...this.marks.get(b.id) }) }
           }
         } else if (m.type === 'user' && Array.isArray(m.message.content)) {
-          for (const b of m.message.content) if (b.type === 'tool_result') this.finished(b.tool_use_id)
+          for (const b of m.message.content) if (b.type === 'tool_result') { if (b.is_error && !/未執行/.test(this.store.log.findLast(x => x.id === b.tool_use_id)?.state)) this.mark(b.tool_use_id, undefined, true); this.finished(b.tool_use_id) }
         } else if (m.type === 'result') {
           sawResult = true
           if (m.total_cost_usd) this.store.cost = m.total_cost_usd
@@ -322,6 +350,7 @@ export class Engine extends EventEmitter {
       finish()
       for (const p of [...this.permissions.values()]) p.done(false)
       if (this.commands.size || this.background) this.guard(false) // 指令中斷或在背景執行，分不清是誰改的
+      this.checkSources()
       try {
         const { failed } = this.versions.saveAll(roundLabel(shown), { notes })
         if (failed.length) this.log('error', '無法存下版本：' + failed.join('；'))
@@ -342,6 +371,21 @@ export class Engine extends EventEmitter {
     }
     const next = this.queue.shift()
     if (next) { this.saveQueue(); await this.send(next.content, next.shown, next) }
+  }
+
+  /** 舊版的簡報沒有記錄素材，從任務說明裡找。 */
+  legacySources() {
+    if (this.store.known || !this.store.log.some(l => l.kind === 'ai')) return []
+    return /素材檔案：(.+)/.exec(this.store.log.find(l => l.kind === 'user')?.text || '')?.[1].split('、') || [' ']
+  }
+  /** 這一輪有素材被改寫或刪除時提醒，由使用者決定要不要還原。 */
+  checkSources() {
+    try {
+      const bad = this.sources.end(); if (!bad.length) return
+      const old = (this.store.alerts || []).filter(a => !(a.kind === 'source' && bad.some(b => b.name === a.name)))
+      this.store.alerts = [...old, ...bad.map(b => ({ id: randomUUID(), kind: 'source', ...b }))]
+      this.log('error', `素材在 AI 執行期間有變更：${bad.map(b => b.name + (b.gone ? '（已不在原位置）' : '')).join('、')}。`)
+    } catch { /* 資料夾讀不到時略過 */ }
   }
 
   /** 排隊的內容也存檔，應用意外關閉時才能還給使用者。 */
@@ -398,6 +442,13 @@ export function roundLabel(shown) {
   if (/^使用者對這次審閱的回答|^已回答/.test(t)) by.push('你的回答')
   if (n) by.push(`${n} 則評語`)
   return by.length ? `依${by.join('、')}修改` : 'AI：' + (t.trim().split('\n')[0] || '修改').slice(0, 40)
+}
+
+const LIMIT = 8000
+/** 對話紀錄裡可以展開的內容：完整指令、檔案位置或搜尋條件。 */
+function detailOf(b, dir) {
+  const i = b.input || {}, t = /^(Bash|PowerShell)$/.test(b.name) ? String(i.command || '') : i.file_path ? path.resolve(dir, i.file_path) : [i.pattern, i.path, i.glob].filter(Boolean).join('\n')
+  return t.length > LIMIT ? t.slice(0, LIMIT) + `\n（指令共 ${t.length.toLocaleString()} 字，紀錄只保留前 ${LIMIT.toLocaleString()} 字）` : t || undefined
 }
 
 function describe(b, dir) {

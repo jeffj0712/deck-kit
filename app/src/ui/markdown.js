@@ -4,11 +4,14 @@
 const md = (() => {
   const esc = s => s.replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';')
 
+  /** 連結真正的網域，寫在連結文字後面。u 已經跳脫過。 */
+  const host = u => /^https:\/\/([^/?#\\]+)/.exec(u)?.[1].replace(/^.*@/, '') || u
+
   /** 單行：粗體、斜體、刪除線、程式碼、連結。底線不當斜體，避免弄壞檔名。 */
   function inline(text, { links = true } = {}) {
     const keep = [], hold = h => `\0${keep.push(h) - 1}\0`
     let s = String(text ?? '').replace(/\0/g, '').replace(/(`+)(.+?)\1(?!`)/g, (_, _t, c) => hold(`<code>${esc(c.trim() || c)}</code>`))
-    s = esc(s).replace(/\[([^[\]\n]+)\]\((https:\/\/[^\s()]+)\)/g, (_, t, u) => links ? hold(`<a href="${u}" target="_blank" rel="noreferrer">`) + t + hold('</a>') : t)
+    s = esc(s).replace(/\[([^[\]\n]+)\]\((https:\/\/[^\s()]+)\)/g, (_, t, u) => links ? hold(`<a href="${u}" target="_blank" rel="noreferrer">`) + t + hold(`</a><span class="dom">（${host(u)}）</span>`) : t)
     s = s.replace(/\*\*\*(?!\s)([^*]+?)(?<!\s)\*\*\*/g, '<strong><em>$1</em></strong>').replace(/\*\*(?![\s*])(.+?)(?<!\s)\*\*/g, '<strong>$1</strong>')
       .replace(/(?<![*\w])\*(?![\s*])([^*<\n]+?)(?<!\s)\*(?![*\w])/g, '<em>$1</em>').replace(/~~(?!\s)([^~<]+?)~~/g, '<del>$1</del>')
     return s.replace(/\0(\d+)\0/g, (_, n) => keep[n])

@@ -5,12 +5,12 @@ export const OFFICIAL = 'https://api.anthropic.com'
 /** 整理使用者貼上的網址：補協定、去掉結尾斜線與 API 路徑（引擎會自己加上 /v1/messages）。 */
 export function normalizeBase(raw) {
   let s = String(raw || '').trim()
-  if (!s) throw new Error('請填寫 base_url')
+  if (!s) throw new Error('請填寫服務網址')
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = 'https://' + s
   let u
-  try { u = new URL(s) } catch { throw new Error('base_url 格式不正確') }
-  if (!/^https?:$/.test(u.protocol)) throw new Error('base_url 必須以 https:// 或 http:// 開頭')
-  if (u.username || u.password) throw new Error('請不要把帳號密碼寫在 base_url 裡')
+  try { u = new URL(s) } catch { throw new Error('服務網址格式不正確') }
+  if (!/^https?:$/.test(u.protocol)) throw new Error('服務網址必須以 https:// 或 http:// 開頭')
+  if (u.username || u.password) throw new Error('請不要把帳號密碼寫在服務網址裡')
   const path = u.pathname.replace(/\/+$/, '').replace(/\/v1(\/(messages|models|chat\/completions|responses))?$/, '')
   return u.origin + path
 }
@@ -21,6 +21,12 @@ const DEFAULT_MODEL = 'claude-sonnet-5-6'
 export const isPlain = base => /^http:\/\//i.test(base) && !/^http:\/\/(localhost|127\.[\d.]+|\[::1\])(:\d+)?(\/|$)/i.test(base)
 
 const headersFor = (auth, key) => (auth === 'bearer' ? { authorization: 'Bearer ' + key } : { 'x-api-key': key })
+
+/** 常見的連線錯誤換成中文，保留原本的代碼供資訊單位查詢。 */
+function netError(m) {
+  const t = [[/NAME_NOT_RESOLVED|ENOTFOUND|EAI_AGAIN/, '找不到這個網址'], [/CONNECTION_REFUSED|ECONNREFUSED/, '對方拒絕連線'], [/CERT|certificate|SSL/i, '憑證驗證失敗，可能需要公司根憑證'], [/PROXY|TUNNEL/, '公司的代理伺服器擋下連線'], [/INTERNET_DISCONNECTED|NETWORK_CHANGED|ADDRESS_UNREACHABLE|ENETUNREACH/, '沒有網路連線'], [/TIMED_OUT|ETIMEDOUT/, '連線逾時'], [/CONNECTION_(RESET|CLOSED)|ECONNRESET/, '連線中途中斷']].find(([r]) => r.test(m))
+  return t ? `${t[1]}（${m}）` : m
+}
 
 async function call(fetchFn, url, init) {
   const ctl = new AbortController()
@@ -33,7 +39,7 @@ async function call(fetchFn, url, init) {
     try { json = JSON.parse(text) } catch { /* 不是 JSON */ }
     return { status: r.status, json, text }
   } catch (e) {
-    return { status: 0, error: ctl.signal.aborted ? '連線逾時' : e.message }
+    return { status: 0, error: ctl.signal.aborted ? '連線逾時' : netError(e.message) }
   } finally { clearTimeout(t) }
 }
 
@@ -83,7 +89,7 @@ export async function testConnection({ mode, baseUrl, apiKey, model }, fetchFn) 
   }
   if (last.status === 401 || last.status === 403) return { ok: false, message: `金鑰被拒絕（狀態 ${last.status}）。${errText(last)}` }
   if (last.status >= 300 && last.status < 400) return { ok: false, message: '這個網址會轉址到其他位置，請填寫最終的 API 網址。' }
-  return { ok: false, message: `這個網址沒有提供 Claude 格式的 API（狀態 ${last.status}）。請確認 base_url。${errText(last)}` }
+  return { ok: false, message: `這個網址沒有提供 Claude 格式的 API（狀態 ${last.status}）。請確認服務網址。${errText(last)}` }
 }
 
 /** AI 指令的外層腳本：先移除金鑰，再用同一個 shell 執行。 */

@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { testConnection, buildEnv, isPlain, normalizeBase, WRAPPER } from './connection.js'
 import { Deck, run } from './deck.js'
 import { QA } from './qa.js'
-import { Engine, leftover, answerText, answersMessage, commentsMessage, noteQuestions, reviewReply } from './engine.js'
+import { Engine, STAGES, leftover, answerText, answersMessage, commentsMessage, noteQuestions, reviewReply } from './engine.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const packed = app.isPackaged
@@ -111,6 +111,19 @@ function moveSession(sid, dir) {
   }
 }
 
+/** 刪除 AI 引擎為這個資料夾保存的對話。不同簡報的引擎資料夾名稱可能相同，所以逐檔比對路徑。 */
+function wipeSessions(dir, sid) {
+  const root = data('engine', 'projects'), ids = new Set(/^[\w-]{8,}$/.test(sid || '') ? [sid] : [])
+  for (const d of fs.existsSync(root) ? fs.readdirSync(root) : []) for (const n of fs.readdirSync(path.join(root, d)).filter(n => n.endsWith('.jsonl'))) {
+    if (ids.has(n.slice(0, -6)) || fs.readFileSync(path.join(root, d, n), 'utf8').includes(`"cwd":${JSON.stringify(dir)}`)) ids.add(n.slice(0, -6))
+  }
+  const walk = (d, depth) => { for (const e of fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }) : []) {
+    const f = path.join(d, e.name)
+    if ([...ids].some(id => e.name.startsWith(id))) fs.rmSync(f, { recursive: true, force: true }); else if (e.isDirectory() && depth) walk(f, depth - 1)
+  } }
+  if (ids.size) walk(data('engine'), 3)
+}
+
 async function open(dir) {
   dir = fs.realpathSync(dir)
   const prev = cur, leave = () => { if (prev && prev !== cur && !prev.engine.running) { prev.save(); decks.delete(prev.dir) } }
@@ -128,7 +141,9 @@ async function open(dir) {
   decks.set(dir, me)
   if (from) engine.log('info', `資料夾已從 ${from} 改名或搬移，已接續原本的紀錄。`)
   if (store.queued?.length) { putBack(me, store.queued); store.queued = [] } // 上次關閉時還在排隊的內容
+  store.step ??= oldStep(store)
   if (store.active) { // 上次執行到一半就關閉
+    engine.checkSources()
     const { back, again, touched } = store.active
     store.halt = { kind: 'crashed', title: '上次執行到一半就關閉了，流程暫停在這裡。', back: leftover(back, touched, store.pending), again: touched ? null : again, final: again?.final }
     if (!touched) engine.rollback(store.active.tip)
@@ -141,6 +156,11 @@ async function open(dir) {
   engine.on('stderr', d => process.env.DECK_APP_DEBUG && process.stderr.write(d))
   leave(); remember(dir, from); me.save(); await refresh()
 }
+/** 舊版沒有記錄階段，從對話紀錄推算。 */
+function oldStep(store) {
+  const t = store.log.filter(l => l.kind === 'user').map(l => l.text), i = ['同意故事線', '核准 ghost deck', '同意樣板頁', '同意完稿'].findLastIndex(x => t.some(s => s.startsWith(x)))
+  return store.pending?.type === 'review' ? STAGES.indexOf(store.pending.stage) + 1 : i < 0 ? 0 : i + 2
+}
 function remember(dir, from) { settings.recent = [dir, ...(settings.recent || []).filter(d => d !== dir && d !== from)].slice(0, 12); saveSettings() }
 
 /** 把沒有送到 AI 的內容放回原處：評語回清單、答案回題目、訊息回輸入欄。 */
@@ -149,6 +169,7 @@ function putBack(c, list, what = '排隊中的內容沒有送出') {
   for (const b of list) {
     c.qa.remove(b.qa)
     for (const [k, v] of Object.entries(b.last || {})) if (v) d[k] = v; else delete d[k]
+    if (b.step != null) c.store.step = b.step
     if ('approval' in b) { c.deck.undoApproval(b.approval); n.p++ }
     for (const g of b.groups || []) { d[g.key] = [...g.comments, ...(d[g.key] || [])].map((x, i) => ({ ...x, id: i + 1 })); n.c += g.comments.length }
     if (b.answers && (!c.store.pending || c.store.pending.id === b.pending.id)) { c.store.pending = b.pending; d[b.pending.id] = b.answers; n.a++ } else if (b.answers) say(b.answersText)
@@ -172,12 +193,23 @@ function lost(c) {
   return names.filter((n, i) => n === c.store.pending?.pptx || v[n].some(x => x.kept) || (!top && !i))
 }
 const statusOf = c => (c.engine.permissions.size ? 'permit' : c.engine.running ? 'running' : c.store.pending ? 'pending' : c.store.halt ? 'halt' : c.store.done ? 'done' : 'idle')
+/** 清單上每份簡報的階段、狀態與更新時間。沒有開啟的從存檔讀，檔案沒變就用上次的結果。 */
+const peeked = new Map()
+function summary(dir) {
+  const c = decks.get(dir), of = (s, status) => ({ status, step: s.pending?.type === 'review' ? STAGES.indexOf(s.pending.stage) + 1 : s.step ?? oldStep({ log: [], ...s }), started: !!s.log?.length && !s.fresh, at: s.log?.at(-1)?.at || 0 })
+  if (c) return of(c.store, statusOf(c))
+  try {
+    const f = storeFile(dir), m = fs.statSync(f).mtimeMs, old = peeked.get(dir); if (old?.m === m) return old.v
+    const s = readJson(f, {}), v = of(s, s.active || s.halt ? 'halt' : s.pending ? 'pending' : s.done ? 'done' : 'idle')
+    peeked.set(dir, { m, v }); return v
+  } catch { return { status: 'idle', step: 0, started: false, at: 0 } }
+}
 function snapshot() {
-  const s = { settings: publicSettings(), recent: (settings.recent || []).map(d => ({ dir: d, name: path.basename(d), exists: fs.existsSync(d), status: decks.has(d) ? statusOf(decks.get(d)) : '' })), deck: null }
+  const s = { settings: publicSettings(), recent: (settings.recent || []).map(d => ({ dir: d, name: path.basename(d), exists: fs.existsSync(d), ...summary(d) })), deck: null }
   if (cur) {
     const { engine, store } = cur, { back, again, ...halt } = store.halt || {}
     s.deck = {
-      status: statusOf(cur), retry: engine.retry, gone: cur.gone, lost: cur.gone ? [] : lost(cur), halt: store.halt ? { ...halt, retry: !!again, back: back ? (back.groups?.length || back.answers || back.text || back.task ? 'content' : back.pending || 'approval' in back ? 'pending' : '') : '' } : null,
+      ...summary(cur.dir), final: store.final || '', approvedAt: store.approval?.record?.approved_at || '', retry: engine.retry, gone: cur.gone, lost: cur.gone ? [] : lost(cur), halt: store.halt ? { ...halt, retry: !!again, back: back ? (back.groups?.length || back.answers || back.text || back.task ? 'content' : back.pending || 'approval' in back ? 'pending' : '') : '' } : null,
       dir: cur.dir, name: path.basename(cur.dir), files: cur.files, versions: engine.versions.list(), qa: cur.qa.read(), fileError: cur.fileError, running: engine.running, queue: engine.queue.map(q => q.shown || ''), autoRun: engine.autoRun, alerts: store.alerts || [],
       log: store.log, pending: store.pending, drafts: store.drafts || {}, cost: store.cost || 0, started: !store.fresh && (!!store.sessionId || store.log.length > 0),
       permissions: [...engine.permissions.values()].map(({ done, ...p }) => p),
@@ -221,6 +253,12 @@ function clean(c) {
     region: Array.isArray(c.region) && c.region.length === 4 ? c.region.map(Number) : undefined, kind: str(c.kind, 40), text: str(c.text),
     image: typeof c.image === 'string' && c.image.length < 4e6 ? c.image : undefined,
   }
+}
+
+/** 系統錯誤換成中文說明。自己丟出的錯誤已經是中文。 */
+function plainError(e) {
+  const t = { ENOENT: '找不到檔案或資料夾', EACCES: '沒有權限存取', EPERM: '沒有權限存取', ENOSPC: '磁碟空間不足', EBUSY: '檔案正被其他程式使用', EROFS: '這個位置是唯讀的', EEXIST: '已經有同名的檔案' }[e.code]
+  return t ? t + (e.path ? `：${e.path}` : '。') : /[\u4e00-\u9fff]/.test(e.message) ? e.message : '操作沒有完成：' + e.message
 }
 
 const handlers = {
@@ -295,7 +333,25 @@ const handlers = {
     prev?.save(); decks.delete(old); if (cur === prev) cur = null
     await open(r.filePaths[0]); return snapshot()
   },
-  deckForget(dir) { settings.recent = (settings.recent || []).filter(d => d !== dir); saveSettings(); return snapshot() },
+  /** wipe：一併刪除這台電腦上的對話、草稿與核准紀錄。簡報資料夾裡的檔案不動。 */
+  deckForget({ dir, wipe }) {
+    dir = str(dir, 4000); if (!settings.recent?.includes(dir)) return snapshot()
+    const c = decks.get(dir)
+    if (c?.engine.running) throw new Error('這份簡報的 AI 還在執行，請先停止。')
+    if (c) { c.save(); decks.delete(dir); if (cur === c) cur = null }
+    if (wipe) { wipeSessions(dir, readJson(storeFile(dir), {}).sessionId); fs.rmSync(storeFile(dir), { force: true }); peeked.delete(dir) }
+    settings.recent = settings.recent.filter(d => d !== dir); saveSettings(); return snapshot()
+  },
+  /** 另存一份 pptx，不含問答、評語與舊版。 */
+  async exportPptx(rel) {
+    const c = need(), f = c.deck.inside(str(rel, 1000)); if (!/\.pptx$/i.test(f) || !fs.existsSync(f)) throw new Error('找不到這份 pptx。')
+    const r = await dialog.showSaveDialog(win, { title: '匯出 pptx', defaultPath: path.join(app.getPath('documents'), path.basename(f)), filters: [{ name: 'PowerPoint', extensions: ['pptx'] }] })
+    if (r.canceled) return null
+    if (path.resolve(r.filePath) === path.resolve(f)) throw new Error('這就是原本的檔案，請換一個位置或檔名。')
+    fs.copyFileSync(f, r.filePath); return r.filePath
+  },
+  /** 使用者在畫面上看過完整網址後才開啟。 */
+  async openUrl(u) { u = str(u, 4000); if (!/^https:\/\//.test(u)) throw new Error('只能開啟 https 網址。'); await shell.openExternal(u) },
 
   async pickFiles() {
     const c = need()
@@ -388,12 +444,13 @@ const handlers = {
       if (file && c.loaded.get(file) !== stamp(c, file)) throw new Error('這份 pptx 還沒有成功載入，不能同意。')
       if (c.store.pending !== p || c.engine.running) throw new Error('狀態已經改變，請再確認一次。')
       if (target === 'ghostdeck') {
-        const approval = c.store.approval || null, msg = await c.deck.approve(c.store.sessionId, shown)
-        c.engine.versions.keep('ghostdeck.md', '已核准')
-        c.engine.send(msg + '\n使用者已在審稿畫面核准 ghost deck。請依流程進入步驟 5，先做 1 到 2 頁樣板頁；若是再核准，從原本中斷的地方繼續。', '核准 ghost deck', { answers: own, back: { approval, agreed: true, ...(own ? { pending: p } : {}) } })
+        const approval = c.store.approval || null, step = c.store.step, msg = await c.deck.approve(c.store.sessionId, shown)
+        c.engine.versions.keep('ghostdeck.md', '已核准'); if (own || !(step > 2)) c.store.step = 3 // 後面階段的再核准不退回
+        c.engine.send(msg + '\n使用者已在審稿畫面核准 ghost deck。請依流程進入步驟 5，先做 1 到 2 頁樣板頁；若是再核准，從原本中斷的地方繼續。', '核准 ghost deck', { answers: own, back: { approval, step, agreed: true, ...(own ? { pending: p } : {}) } })
       } else {
         const at = Date.now(); if (text) record(c, p, review, label, at)
         if (review) dropDraft(c, review.id)
+        c.store.step = STAGES.indexOf(target) + 2; if (target === 'final') c.store.final = file
         if (target === 'storyline') c.engine.versions.keep('storyline.md', '已同意故事線')
         else if (file && path.dirname(c.deck.inside(file)) === c.deck.inside('.')) c.engine.versions.keep(path.basename(file), `已同意${label}`)
         c.engine.send(`使用者已審閱並同意${label}，請繼續下一步。` + (text ? `請把以下回答套用到後續內容。\n\n${text}` : ''), `同意${label}` + (text ? '\n\n' + text : ''), { answers: true, final: target === 'final', back: { pending: p, agreed: true, ...(text ? { qa: at, answers: review.answers, answersText: text } : {}) } })
@@ -405,10 +462,10 @@ const handlers = {
   /** 處理「核准前出現 pptx」的提醒。do：open 開啟位置、back 放回、restore 還原成執行前、ok 保留現狀。 */
   async alert({ id, action }) {
     const c = need(), a = c.store.alerts?.find(x => x.id === id); if (!a) return snapshot()
-    if (action === 'open') { const err = await shell.openPath(path.dirname(c.deck.inside(a.to || a.name))); if (err) throw new Error(err); return snapshot() }
+    if (action === 'open') { const err = await shell.openPath(path.dirname(c.deck.inside(a.to || a.name || '.'))); if (err) throw new Error(err); return snapshot() }
     if (action !== 'ok' && c.engine.running) throw new Error('AI 執行中，請等這一輪結束或先停止。')
     if (action === 'back') c.deck.putBack(a.to, a.name)
-    if (action === 'restore') c.engine.versions.restore(a.name, a.n)
+    if (a.kind === 'source') { if (action === 'restore') c.engine.sources.restore(a.name); else if (action === 'ok') c.engine.sources.accept(a.name) } else if (action === 'restore') c.engine.versions.restore(a.name, a.n)
     if (action !== 'ok') c.engine.log('info', action === 'back' ? `已把 ${a.name} 放回簡報資料夾` : `已把 ${a.name} 還原成指令執行前的內容`)
     c.store.alerts = c.store.alerts.filter(x => x !== a); c.save()
     await refresh(); return snapshot()
@@ -460,14 +517,14 @@ app.whenReady().then(async () => {
   for (const [n, fn] of Object.entries(handlers)) {
     ipcMain.handle(n, async (e, arg) => {
       if (e.senderFrame?.url.split('#')[0] !== url) throw new Error('拒絕存取')
-      try { return { ok: await fn(arg ?? {}) } } catch (x) { return { error: x.message } }
+      try { return { ok: await fn(arg ?? {}) } } catch (x) { return { error: plainError(x) } }
     })
   }
   session.defaultSession.setSpellCheckerEnabled(false) // 避免連到 Google 下載字典
   session.defaultSession.setPermissionRequestHandler((_w, _p, cb) => cb(false))
   win = new BrowserWindow({ width: 1360, height: 880, minWidth: 720, minHeight: 560, title: '簡報審稿台', show: !process.env.DECK_APP_HIDE,
     webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false } })
-  win.webContents.setWindowOpenHandler(({ url: u }) => { if (/^https:\/\//.test(u)) shell.openExternal(u); return { action: 'deny' } })
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' })) // 連結一律經過 openUrl
   win.webContents.on('will-navigate', (e, u) => { if (u.split('#')[0] !== url) e.preventDefault() })
   win.on('close', e => {
     const l = running()
