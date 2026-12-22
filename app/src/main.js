@@ -6,7 +6,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { testConnection, buildEnv, normalizeBase } from './connection.js'
 import { Deck, run } from './deck.js'
-import { Engine, answersMessage, commentsMessage } from './engine.js'
+import { Engine, answersMessage, commentsMessage, noteQuestions, reviewReply } from './engine.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const packed = app.isPackaged
@@ -56,6 +56,7 @@ async function open(dir) {
   dir = fs.realpathSync(dir)
   if (cur?.engine.running) { if (cur.dir === dir) return; throw new Error('目前的簡報還在執行，請先停止。') }
   const store = readJson(storeFile(dir), {})
+  if (store.pending?.type === 'review') store.pending.questions ||= noteQuestions(store.pending.note) // 舊版存下的審閱沒有題目
   const deck = new Deck({ dir, pluginDir, pyDir, env: toolEnv(), tmpDir: app.getPath('temp') })
   const engine = new Engine({ deck, store, cliPath: cliPath() })
   cur = { dir, deck, engine, store, files: null }
@@ -96,6 +97,15 @@ function ready() {
   return c
 }
 const str = (v, max = 20000) => { if (typeof v !== 'string' || v.length > max) throw new Error('內容格式不正確'); return v }
+
+/** 取出目前審閱的回答，並確認回答的是同一次審閱。 */
+function reply(c, r) {
+  const p = c.store.pending
+  if (!r) return ''
+  if (p?.type !== 'review' || p.id !== r.id) throw new Error('這次審閱已經處理過了')
+  return reviewReply(p, r.answers)
+}
+const dropDraft = (c, key) => { if (c.store.drafts) delete c.store.drafts[key] }
 
 function clean(c) {
   return {
@@ -193,27 +203,31 @@ const handlers = {
     if (c.store.drafts) delete c.store.drafts[id]
     c.engine.send(answersMessage(p, answers), `已回答「${p.title}」的 ${p.questions.length} 題`)
   },
-  comments({ target, key, comments }) {
-    const c = ready(), list = comments.map(clean)
-    if (!list.length) throw new Error('沒有評語')
-    if (c.store.drafts) delete c.store.drafts[str(key, 500)]
-    c.engine.send(commentsMessage(str(target, 400), list), `送出 ${list.length} 則評語（${target}）\n` + list.map((x, i) => `${i + 1}. ${x.page ? 'P' + x.page + ' ' : ''}${x.object}：${x.text}`).join('\n'))
+  comments({ target, key, comments, review }) {
+    const c = ready(), list = comments.map(clean), text = reply(c, review)
+    if (!list.length && !text) throw new Error('沒有評語或回答')
+    dropDraft(c, str(key, 500)); if (review) dropDraft(c, review.id)
+    const content = [...(text ? [{ type: 'text', text: text + '\n\n使用者還沒有同意這一版。請依回答調整，再次呼叫 request_review。' }] : []), ...(list.length ? commentsMessage(str(target, 400), list) : [])]
+    c.engine.send(content, [text, list.length ? `送出 ${list.length} 則評語（${target}）` : ''].filter(Boolean).join('\n\n') + (list.length ? '\n' : '') + list.map((x, i) => `${i + 1}. ${x.page ? 'P' + x.page + ' ' : ''}${x.object}：${x.text}`).join('\n'))
   },
   draft({ key, value }) {
     const c = need(); c.store.drafts ||= {}
     if (value == null) delete c.store.drafts[str(key, 500)]; else c.store.drafts[str(key, 500)] = value
     writeJson(storeFile(c.dir), c.store)
   },
-  async approve({ target }) {
+  async approve({ target, review }) {
     const c = ready()
     if (c.engine.running) throw new Error('AI 還在執行，請等這一輪結束再核准。')
+    const text = reply(c, review)
+    if (text && target === 'ghostdeck') throw new Error('請先送出回答，等 AI 更新 ghost deck 後再核准。')
     if (target === 'ghostdeck') {
       const msg = await c.deck.approve(c.store.sessionId)
       c.engine.send(msg + '\n使用者已在審稿畫面核准 ghost deck。請依流程進入步驟 5，先做 1 到 2 頁樣板頁；若是再核准，從原本中斷的地方繼續。', '核准 ghost deck')
     } else {
       const label = { storyline: '故事線', template: '樣板頁', final: '完稿' }[target]
       if (!label) throw new Error('不能核准這個項目')
-      c.engine.send(`使用者已審閱並同意${label}，請繼續下一步。`, `同意${label}`)
+      if (review) dropDraft(c, review.id)
+      c.engine.send(`使用者已審閱並同意${label}，請繼續下一步。` + (text ? `請把以下回答套用到後續內容。\n\n${text}` : ''), `同意${label}` + (text ? '\n\n' + text : ''))
     }
     await refresh(); return snapshot()
   },

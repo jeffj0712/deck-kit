@@ -7,7 +7,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mock } from './mock-api.js'
 import { Deck } from '../src/deck.js'
-import { Engine, answersMessage, commentsMessage, isCheckScript } from '../src/engine.js'
+import { Engine, answersMessage, commentsMessage, isCheckScript, noteQuestions, reviewReply } from '../src/engine.js'
 import { buildEnv } from '../src/connection.js'
 
 const app = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -90,4 +90,19 @@ test('評語帶物件、範圍與截圖；自動放行只限檢查腳本', () =>
   const s = '/p/scripts/'
   assert.equal(isCheckScript(`sh "${s}py.sh" "${s}check_deck.py" a.pptx`, '/p'), true)
   for (const c of [`sh "${s}py.sh" "${s}check_deck.py" a; rm x`, `sh "${s}py.sh" "${s}check_deck.py" a --out=/x`, `sh "${s}py.sh" "${s}finalize_deck.py" a --write`, `sh "${s}py.sh" "${s}../x/check_deck.py"`, `sh "${s}py.sh" "${s}check_deck.py" "$(id)"`, 'ls']) assert.equal(isCheckScript(c, '/p'), false, c)
+})
+
+test('審閱時的問題可以逐題回答，寫在說明裡的編號問句也會變成題目', { timeout: 90000 }, async t => {
+  const note = '樣板頁有 2 頁。\n請確認這幾點：\n1. 密度：要加字，還是縮小卡片？\n2. 配色可以嗎？\n3. 已檢查用語。'
+  const q = [{ id: 'd', question: '要加字嗎？', options: ['加字', '縮小卡片'] }]
+  const { dir, engine } = await setup(t, [[use('mcp__deck__request_review', { stage: 'storyline', note })], [say('請審閱')], [use('mcp__deck__request_review', { stage: 'storyline', note, questions: q })], [say('請審閱')]])
+  fs.writeFileSync(path.join(dir, 'storyline.md'), '# 主張')
+  await engine.send('做簡報')
+  assert.deepEqual(engine.store.pending.questions.map(x => x.question), ['密度：要加字，還是縮小卡片？', '配色可以嗎？'])
+  const text = reviewReply(engine.store.pending, { note1: ['縮小卡片'], _reply: '標題再短一點' })
+  assert.match(text, /縮小卡片？\n   答：縮小卡片\n2\. 配色可以嗎？\n   答：（沒有回答）\n補充說明：標題再短一點/)
+  assert.equal(reviewReply(engine.store.pending, { note1: '', _reply: ' ' }), '')
+  await engine.send(text)
+  assert.deepEqual(engine.store.pending.questions, q)
+  assert.deepEqual(noteQuestions(undefined), [])
 })

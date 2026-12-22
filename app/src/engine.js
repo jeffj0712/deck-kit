@@ -10,12 +10,21 @@ const GUIDE = `
 你在桌面應用「簡報審稿台」裡執行 deck-kit 簡報流程。使用者看到的是卡片與投影片畫面，不是終端機。以下規則優先於 deck-kit skill 裡的對應說明：
 
 - 需要使用者回答時，一律呼叫 mcp__deck__ask_questions，一次把這個階段的問題問完。不要把問題寫在一般回覆裡。每題附上素材依據（basis）與 2 到 4 個具體的建議答案；沒有合理選項的題目可以不附。
-- 需要使用者審閱時，呼叫 mcp__deck__request_review。故事線寫完用 stage "storyline"；ghost deck 通過 check_ghostdeck.py 後用 "ghostdeck"；樣板頁用 "template"；完稿用 "final"。後兩者要給 pptx 的相對路徑。
+- 需要使用者審閱時，呼叫 mcp__deck__request_review。故事線寫完用 stage "storyline"；ghost deck 通過 check_ghostdeck.py 後用 "ghostdeck"；樣板頁用 "template"；完稿用 "final"。後兩者要給 pptx 的相對路徑。審閱時要使用者確認或選擇的事，逐題放進 questions 並附建議答案，不要寫在 note 裡；note 只放說明。
 - 呼叫這兩個工具後，立刻結束這一輪，不要再做其他事。使用者的答案或評語會以下一則訊息送來。
 - 使用者以畫面上的「核准」按鈕核准 ghost deck，不需要輸入 /approve-ghost，也不要請使用者輸入。核准後你會收到通知。
 - 收到評語時，只修改被點名的頁面與物件。逐則說明處理結果，不同意或做不到的要說明原因。改完再次呼叫 request_review。
 - 目前工作目錄就是簡報資料夾，所有檔案都放在這裡。產生 pptx 時，把程式存成這個資料夾裡的 .py 檔，用 python-pptx 製作後再執行。
 - 一般回覆保持簡短，用繁體中文與台灣商業用語。`
+
+const QUESTIONS = z.array(z.object({
+  id: z.string().describe('英文代號，同一組內不重複'),
+  question: z.string(),
+  basis: z.string().optional().describe('素材中讀到的依據，或說明素材沒有提到'),
+  options: z.array(z.string()).max(5).optional().describe('建議答案'),
+  multi: z.boolean().optional().describe('可以複選'),
+  required: z.boolean().optional(),
+}))
 
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep'])
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
@@ -71,14 +80,7 @@ export class Engine extends EventEmitter {
       tools: [
         tool('ask_questions', '在畫面上以卡片逐題詢問使用者。呼叫後結束這一輪，答案會以下一則訊息送來。', {
           title: z.string().describe('這組問題的標題，例如「開工前請確認這幾件事」'),
-          questions: z.array(z.object({
-            id: z.string().describe('英文代號，同一組內不重複'),
-            question: z.string(),
-            basis: z.string().optional().describe('素材中讀到的依據，或說明素材沒有提到'),
-            options: z.array(z.string()).max(5).optional().describe('建議答案'),
-            multi: z.boolean().optional().describe('可以複選'),
-            required: z.boolean().optional(),
-          })).min(1).max(12),
+          questions: QUESTIONS.min(1).max(12),
         }, async a => {
           if (this.waiting) return wait('已有一項內容在等使用者處理。')
           const ids = new Set(a.questions.map(q => q.id))
@@ -90,7 +92,8 @@ export class Engine extends EventEmitter {
         tool('request_review', '請使用者審閱故事線、ghost deck 或 pptx。呼叫後結束這一輪，評語或核准會以下一則訊息送來。', {
           stage: z.enum(['storyline', 'ghostdeck', 'template', 'final']),
           pptx: z.string().optional().describe('template 與 final 必填：pptx 的相對路徑'),
-          note: z.string().optional().describe('給使用者的說明：待補清單、移到附錄的頁面、你自己找到的疑慮'),
+          note: z.string().optional().describe('給使用者的說明：待補清單、移到附錄的頁面、你自己找到的疑慮。不要在這裡提問'),
+          questions: QUESTIONS.max(12).optional().describe('要使用者在審閱時一併回答的問題，會逐題顯示輸入欄'),
         }, async a => {
           if (this.waiting) return wait('已有一項內容在等使用者處理。')
           try {
@@ -103,8 +106,10 @@ export class Engine extends EventEmitter {
               if (a.stage === 'ghostdeck' && !s.pages.length) throw new Error('ghostdeck.md 沒有可以讀取的頁面，請檢查格式')
             }
           } catch (e) { return { isError: true, content: [{ type: 'text', text: e.message }] } }
+          const questions = a.questions?.length ? a.questions : noteQuestions(a.note)
+          if (new Set(questions.map(q => q.id)).size !== questions.length) return { isError: true, content: [{ type: 'text', text: '題目的 id 不能重複' }] }
           this.waiting = true
-          this.setPending({ type: 'review', ...a })
+          this.setPending({ type: 'review', ...a, questions })
           return wait('內容已顯示給使用者。')
         }),
       ],
@@ -231,6 +236,20 @@ export function answersMessage(pending, answers) {
   })
   return `使用者已回答「${pending.title}」：\n\n${lines.join('\n')}`
 }
+
+/** AI 仍把問題寫在說明裡時，把有編號的問句抽成題目，讓使用者可以逐題回答。 */
+export function noteQuestions(note) {
+  return String(note || '').split(/\r?\n/).flatMap(l => /^\s*\d+\s*[.、．)）]\s*(.*[？?].*)$/.exec(l)?.[1].trim() || []).slice(0, 12).map((question, i) => ({ id: `note${i + 1}`, question }))
+}
+
+/** 審閱時的逐題回答與補充說明。沒有填任何內容時回傳空字串。 */
+export function reviewReply(pending, answers = {}) {
+  const val = a => (Array.isArray(a) ? a.join('、') : String(a ?? '')).trim()
+  const qs = pending.questions || [], extra = val(answers[REPLY])
+  if (!extra && !qs.some(q => val(answers[q.id]))) return ''
+  return ['使用者對這次審閱的回答：', ...qs.map((q, n) => `${n + 1}. ${q.question}\n   答：${val(answers[q.id]) || '（沒有回答）'}`), ...(extra ? [`補充說明：${extra}`] : [])].join('\n')
+}
+export const REPLY = '_reply' // 補充說明在答案裡的欄位名稱
 
 /** comments：[{ page, object, objectId, region, kind, text, image }]，image 是 PNG 的 data URL。 */
 export function commentsMessage(target, comments) {
