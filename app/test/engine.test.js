@@ -5,6 +5,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { execFileSync } from 'node:child_process'
+import { Delivery } from '../src/delivery.js'
 import { mock } from './mock-api.js'
 import { Deck } from '../src/deck.js'
 import { Engine, answersMessage, commentsMessage, isCheckScript, isRenderOutput, noteQuestions, reviewReply, roundLabel, searchOutside } from '../src/engine.js'
@@ -366,4 +368,76 @@ test('搜尋資料夾外不會自動放行', { timeout: 60000 }, async t => {
   const { api, engine } = await setup(t, [[use('Glob', { pattern: os.tmpdir() + '/*' })], [say('好')]]), asked = []
   engine.on('change', () => { for (const p of engine.permissions.values()) queueMicrotask(() => { asked.push(p.outside); p.done(false) }) })
   await engine.send('找', '找'); assert.deepEqual(asked, [[os.tmpdir() + '/*']]); assert.doesNotMatch(results(api).join(), /deck-app-/)
+})
+
+const SLIDES = l => `from pptx import Presentation as P\nfrom pptx.util import Inches as I\np=P()\nfor a,b in ${JSON.stringify(l)}:\n s=p.slides.add_slide(p.slide_layouts[5]);s.shapes.title.text=a;s.shapes.add_textbox(I(1),I(2),I(5),I(1)).text_frame.text=b\n`
+const py = (dir, code) => execFileSync('python3', ['-c', code], { cwd: dir })
+async function approved(t, script, l = [['一', '甲'], ['二', '乙']]) {
+  const s = await setup(t, script); fs.writeFileSync(path.join(s.dir, 'ghostdeck.md'), GHOST); await s.deck.approve('x')
+  py(s.dir, SLIDES(l) + "p.save('a.pptx')"); return s
+}
+const EDIT = "from pptx import Presentation as P\np=P('a.pptx');p.slides[1].shapes[1].text_frame.text='主管改的字';p.save('a.pptx')"
+
+test('指令執行期間手動改的 pptx 被蓋掉時，存成一版並提醒；AI 自己的中間結果不提醒', { timeout: 90000 }, async t => {
+  const slow = "import time\nfrom pptx import Presentation as P\np=P('a.pptx');open('go','w').close();time.sleep(4);p.slides[0].shapes[1].text_frame.text='AI 改的';p.save('a.pptx')\n"
+  const { dir, engine } = await approved(t, [[use('Bash', { command: 'python3 slow.py' })], [say('好了')]])
+  fs.writeFileSync(path.join(dir, 'slow.py'), slow)
+  engine.on('change', () => { for (const p of engine.permissions.values()) queueMicrotask(() => p.done(true)) })
+  const eye = setInterval(() => { if (fs.existsSync(path.join(dir, 'go'))) { clearInterval(eye); py(dir, EDIT) } }, 50)
+  await engine.send('改', '改')
+  const a = engine.store.alerts.find(x => x.kind === 'overwritten'); assert.ok(a, JSON.stringify(engine.store.log))
+  assert.deepEqual(a.texts, [{ page: 2, text: '主管改的字' }]); assert.equal(a.sure, false)
+  const v = engine.versions.read()['a.pptx']; assert.equal(v.find(x => x.n === a.n).label, '執行期間的內容，可能有你的修改'); assert.equal(v.at(-1).label, 'AI：改')
+  assert.equal(fs.existsSync(path.join(dir, '.deck', 'versions', '執行中')), false)
+  assert.equal(engine.store.log.some(l => /slow|python3/.test(l.text) && l.failed), false)
+})
+
+test('AI 連續改兩次同一份 pptx 不會誤報', { timeout: 90000 }, async t => {
+  const { dir, engine } = await approved(t, [[use('Bash', { command: 'python3 one.py && python3 two.py' })], [say('好了')]])
+  fs.writeFileSync(path.join(dir, 'one.py'), SLIDES([['一', '新甲'], ['二', '新乙'], ['三', '新丙']]) + "p.save('a.pptx')\nimport time;time.sleep(.6)")
+  fs.writeFileSync(path.join(dir, 'two.py'), "from pptx import Presentation as P\np=P('a.pptx');p.slides[0].shapes[1].left=99999;p.save('a.pptx')")
+  engine.on('change', () => { for (const p of engine.permissions.values()) queueMicrotask(() => p.done(true)) })
+  await engine.send('改'); assert.deepEqual(engine.store.alerts || [], []); assert.equal(engine.versions.read()['a.pptx'].length, 2)
+})
+
+test('等待同意期間手動改了 pptx，指令先不執行，請 AI 以目前的檔案為底', { timeout: 90000 }, async t => {
+  const { dir, api, engine } = await approved(t, [[use('Bash', { command: 'python3 gen.py' })], [say('重新確認')]])
+  fs.writeFileSync(path.join(dir, 'gen.py'), SLIDES([['一', '重做']]) + "p.save('a.pptx')")
+  let once = false
+  engine.on('change', () => { for (const p of engine.permissions.values()) if (!once) { once = true; py(dir, EDIT); setTimeout(() => p.done(true), 50) } })
+  await engine.send('改')
+  assert.ok(results(api).some(s => s.includes('手動改過 a.pptx'))); assert.match(engine.store.log.find(l => l.kind === 'tool').state, /未執行/)
+  assert.deepEqual(engine.versions.read()['a.pptx'].map(v => v.label), ['原有檔案', '你在 AI 執行期間的修改'])
+  assert.deepEqual(engine.store.alerts || [], [])
+})
+
+test('檢查腳本有提醒時不算執行失敗，並留下檢查結果', { timeout: 90000 }, async t => {
+  const chk = f => `sh "${pluginDir}/scripts/py.sh" "${pluginDir}/scripts/check_deck.py" ${f}`
+  const { engine } = await approved(t, [[use('Bash', { command: chk('a.pptx') })], [use('Bash', { command: chk('none.pptx') })], [say('好了')]])
+  await engine.send('檢查'); const [a, b] = engine.store.log.filter(l => l.kind === 'tool')
+  assert.equal(a.state, '檢查完成，有提醒'); assert.equal(a.failed, undefined); assert.match(a.result, /密度問題/)
+  assert.equal(b.failed, true, JSON.stringify(b))
+})
+
+test('製作版由應用產生：換好頁碼、列出待補，不蓋掉使用者改過的製作版', { timeout: 90000 }, async t => {
+  const { dir, deck, engine } = await setup(t, [])
+  fs.writeFileSync(path.join(dir, 'ghostdeck.md'), GHOST.replace('P1', 'P1\n- 代號：a').replace('三成案件卡在徵審', '一') + '\n' + GHOST.replace('P1', 'P2\n- 代號：b').replace('三成案件卡在徵審', '二'))
+  const make = b => py(dir, SLIDES([['一', b], ['二', '負責人：待補']]) + "p.save('a.pptx')")
+  make('見 {ref:b}，另見 {ref:none}'); const store = engine.store; store.final = 'a.pptx'
+  const d = new Delivery({ deck, store, versions: engine.versions, tmpDir: os.tmpdir() }), out = 'a_製作版.pptx', text = async () => JSON.stringify((await deck.slideTexts([path.join(dir, out)]))[0].slides)
+  assert.equal(d.ready(), false); await d.update(); assert.equal(d.ready(), true); assert.equal(store.delivery.state, 'ok')
+  assert.match(await text(), /見 P2，另見 \{ref:none\}/); assert.deepEqual(store.delivery.issues.map(x => [x.page, x.kind]), [[1, 'ref'], [2, 'todo']])
+  make('見 {ref:b}。新內容'); await d.update(); assert.equal(store.delivery.state, 'ok'); assert.match(await text(), /新內容/)
+  py(dir, EDIT.replaceAll('a.pptx', out)); await d.update(); assert.equal(store.delivery.state, 'edited'); assert.deepEqual(store.delivery.issues, [])
+  make('又改了'); await d.update(); assert.equal(store.delivery.state, 'stale'); assert.match(await text(), /主管改的字/)
+  await d.update(true); assert.equal(store.delivery.state, 'ok'); assert.match(await text(), /又改了/)
+  assert.ok(engine.versions.read()[out].some(v => v.label === '重新產生前的製作版'))
+})
+
+test('開始前的評語和任務一起送出，流程照常載入，截圖也送得到', { timeout: 90000 }, async t => {
+  const { api, engine } = await setup(t, [[say('收到')]])
+  const b = commentsMessage('舊.pptx', [{ page: 2, object: '圖表', kind: '刪除', text: '這頁不要', image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' }])
+  await engine.send([b[2], { type: 'text', text: '/deck-kit:deck . 改寫舊簡報\n\n' + b.slice(0, 2).map(x => x.text).join('\n') }], '改寫')
+  const m = JSON.stringify(api.reqs.filter(r => (r.body.tools || []).length > 3)[0].body.messages)
+  assert.match(m, /使用者的任務說明/); assert.match(m, /這頁不要/); assert.match(m, /"type":"image"/)
 })

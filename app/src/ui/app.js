@@ -75,11 +75,12 @@ function drawNotice() {
   const b = (a, x, t) => `<button data-alert="${a.id}" data-act="${x}">${t}</button>`
   const d = S.deck, h = d?.halt, h1 = (t, btn) => `<div><span>${t}</span>${btn}</div>`, hb = (x, t, go) => `<button ${go ? 'class="go"' : ''} data-halt="${x}">${t}</button>`
   const src = a => `<div><span>原始素材「${esc(a.name)}」在 AI 執行期間${a.gone ? '被刪除或移走' : '有變更'}。${a.backup ? '如果不是你做的，可以還原成執行前的內容，目前的內容會另存一份。' : '檔案太大，沒有備份。請確認是不是你做的。'}</span>${a.backup ? b(a, 'restore', '還原素材') : ''}${a.gone ? '' : b(a, 'open', '開啟位置')}${b(a, 'ok', a.gone ? '不需要，關閉提醒' : '保留現狀')}</div>`
+  const over = a => `<div><span>「${esc(a.name)}」在 AI 執行期間${a.sure ? '有你的手動修改' : '有其他變動，可能是你的手動修改'}，後來被 AI 蓋掉。內容已存成第 ${a.n} 版：${a.texts.slice(0, 3).map(t => `P${t.page} ${esc(t.text)}`).join('；')}${a.texts.length > 3 ? `，共 ${a.texts.length} 處` : ''}</span><button data-cmp="${esc(a.name)}" data-n="${a.n}">並排比較</button>${b(a, 'mend', '請 AI 放回')}${b(a, 'ok', '不需要，關閉提醒')}</div>`
   $('alerts').innerHTML = S.recent.filter(x => x.dir !== d?.dir && ['permit', 'pending', 'halt'].includes(x.status)).map(x => h1(`另一份簡報「${esc(x.name)}」${STATUS[x.status]}。`, `<button data-other="${esc(x.dir)}">前往</button>`)).join('')
     + (d?.gone ? h1('找不到這份簡報的資料夾，可能已改名、搬移或刪除。重新指定位置後，對話、評語與進度都會接續。', '<button class="go" data-halt="relocate">重新指定位置</button>') : '')
     + (d?.retry ? h1(`連線異常：${esc(d.retry.why)}正在自動重試（第 ${d.retry.attempt} 次，最多 ${d.retry.max} 次）。`, '') : '')
     + (h && !d.running ? h1(`<strong>${esc(h.title)}</strong>${h.retry ? ' 剛才送出的內容，AI 還沒有處理。' : ''}`, hb('retry', h.retry ? '重試' : '繼續', true) + (h.action === 'settings' ? hb('settings', '前往連線設定') : '') + (h.back === 'content' ? hb('back', '放回，先不送') : h.back === 'pending' ? hb('back', '回到剛才的審閱') : '') + (h.back ? '' : hb('ok', '關閉提醒'))) : '')
-    + (d?.alerts || []).map(a => a.kind === 'source' ? src(a) : `<div><span>${{ moved: `ghost deck 還沒核准，AI 的指令就產生了「${esc(a.name)}」，已先移走。如果是你自己放的，請放回。`, changed: `ghost deck 還沒核准，「${esc(a.name)}」在 AI 執行指令時被改寫。檔案沒有移動，請確認是不是你改的。`, unsure: `ghost deck 還沒核准，資料夾裡出現了「${esc(a.name)}」。檔案沒有移動，請確認是不是你放的。` }[a.kind]}</span>${a.kind === 'moved' ? b(a, 'back', '放回資料夾') : a.kind === 'changed' && a.n ? b(a, 'restore', '還原成執行前') : ''}${b(a, 'open', '開啟位置')}${b(a, 'ok', a.kind === 'moved' ? '不需要，關閉提醒' : '保留現狀')}</div>`).join('')
+    + (d?.alerts || []).map(a => a.kind === 'source' ? src(a) : a.kind === 'overwritten' ? over(a) : `<div><span>${{ moved: `ghost deck 還沒核准，AI 的指令就產生了「${esc(a.name)}」，已先移走。如果是你自己放的，請放回。`, changed: `ghost deck 還沒核准，「${esc(a.name)}」在 AI 執行指令時被改寫。檔案沒有移動，請確認是不是你改的。`, unsure: `ghost deck 還沒核准，資料夾裡出現了「${esc(a.name)}」。檔案沒有移動，請確認是不是你放的。` }[a.kind]}</span>${a.kind === 'moved' ? b(a, 'back', '放回資料夾') : a.kind === 'changed' && a.n ? b(a, 'restore', '還原成執行前') : ''}${b(a, 'open', '開啟位置')}${b(a, 'ok', a.kind === 'moved' ? '不需要，關閉提醒' : '保留現狀')}</div>`).join('')
 }
 /** 流程的五個步驟。說明寫給第一次使用的人看。 */
 const STEPS = [['開工提問', 'AI 讀過素材後，逐題確認目的、聽眾和要做的決定。'], ['故事線', '整份簡報要說服對方的主張，以及先後順序。'], ['Ghost deck', '每一頁的標題、重點與圖表規劃，還沒有正式版面。核准後才會製作 pptx。'], ['樣板頁', '先做一兩頁 pptx，確認版型與配色。'], ['完稿', '整份 pptx。同意後就完成。']]
@@ -95,7 +96,8 @@ $('alerts').onclick = async e => {
   if (d.halt === 'settings') return go('settings')
   if (d.halt === 'relocate') return relocate(S.deck.dir)
   if (d.halt) { e.target.disabled = true; if (!await update('halt', d.halt)) drawNotice(); return }
-  if (d.alert) update('alert', { id: d.alert, action: d.act }) }
+  if (d.cmp) { move({ target: d.cmp }); R.cmp = +d.n; return go('review') }
+  if (d.alert && await update('alert', { id: d.alert, action: d.act }) && d.act === 'mend') { go('chat'); $('msg')?.focus(); say('已寫好訊息，確認後按「送出」。') } }
 async function openDeck(dir) { if (await update('deckOpen', dir)) go(S.deck.pending ? pendingView(S.deck.pending) : 'chat') }
 async function relocate(dir) { if (await update('deckRelocate', dir)) go(S.deck.pending ? pendingView(S.deck.pending) : 'chat') }
 $('notice').onclick = e => { if (e.target.closest('button') && S.deck?.pending) go(pendingView(S.deck.pending)) }
@@ -171,16 +173,17 @@ async function drawEnv() {
 function drawChat() {
   const d = S.deck
   if (!d.started) {
-    const t = d.drafts.task || {}, files = t.files || []
+    const t = d.drafts.task || {}, files = t.files || [], waiting = unsent()
     $('main').innerHTML = `<form class="card grid narrow" id="begin"><h2>要做什麼簡報？</h2>${d.files?.brief ? '<p class="dim">這個資料夾已有簡報檔案，AI 會從目前的進度接著做。</p>' : ''}<label>任務說明<textarea id="task" placeholder="例如：把 FSD 做成給處長看的簡報，希望核准線上補件方案" required>${esc(t.text || '')}</textarea></label>
       <div class="row"><button type="button" data-a="files">加入素材檔案</button>${files.map(f => `<span class="tag file">${esc(f)}<button type="button" class="link" data-dropfile="${esc(f)}" aria-label="移除 ${esc(f)}">移除</button></span>`).join('') || '<span class="dim">檔案會複製到簡報資料夾</span>'}</div>
+      ${waiting.length ? `<div class="note"><strong>會一併送出的評語</strong><ul>${waiting.map(x => `<li>${esc(nameOf(x.target))}：${x.n} 則${x.u ? `，另有 ${x.u} 則沒寫完，不會送出` : ''}</li>`).join('')}</ul><button type="button" class="link" data-a="review">查看或修改</button></div>` : ''}
       <div class="note"><strong>開始前請確認</strong><ul><li>任務說明與 AI 讀到的檔案內容會送到${S.settings.mode === 'gateway' ? `公司的服務：<span class="pre">${esc(S.settings.baseUrl)}</span>` : ' Anthropic 官方服務（api.anthropic.com）'}。</li><li>AI 可以讀取這個資料夾裡的所有檔案，也可以新增檔案，不會逐一詢問：<span class="pre">${esc(d.dir)}</span></li><li>原始素材會先備份。AI 要直接改寫素材、執行指令或讀取資料夾外的檔案時，會先問你。</li></ul></div>
       <details><summary>接下來有五個步驟</summary><ol>${STEPS.map(([t, x]) => `<li><strong>${t}</strong>：${x}</li>`).join('')}</ol></details><div><button class="go" ${S.settings.hasKey ? '' : 'disabled'}>開始</button>${S.settings.hasKey ? '' : ' <span class="err">請先完成連線設定</span>'}</div></form>`
     $('task').oninput = () => draft('task', { ...S.deck.drafts.task, text: $('task').value, files })
     $('begin').onsubmit = e => {
       e.preventDefault(); const b = $('begin').querySelector('button.go'); if (b.disabled) return
       b.disabled = true; b.textContent = '開始中'
-      ask('start', { task: $('task').value, files }).then(() => document.activeElement?.blur(), () => { b.disabled = false; b.textContent = '開始' })
+      ask('start', { task: $('task').value, files, groups: groupsOf(waiting.map(x => x.target)) }).then(() => document.activeElement?.blur(), () => { b.disabled = false; b.textContent = '開始' })
     }
     return
   }
@@ -195,15 +198,27 @@ function drawLog(force) {
   const end = force || sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60, d = S.deck
   const open = new Set([...document.querySelectorAll('#log details[open]')].map(x => x.dataset.id))
   const st = l => { const t = [l.state, l.failed && '執行失敗'].filter(Boolean).join('，'); return t ? `<span class="${l.failed || /未執行/.test(t) ? 'bad' : ''}">（${esc(t)}）</span>` : '' }
-  const tool = l => (l.detail ? `<details data-id="${esc(l.id)}" ${open.has(l.id) ? 'open' : ''}><summary>${esc(l.text)}${st(l)}</summary><pre>${esc(l.detail)}</pre></details>` : esc(l.text) + st(l))
+  const tool = l => (l.detail ? `<details data-id="${esc(l.id)}" ${open.has(l.id) ? 'open' : ''}><summary>${esc(l.text)}${st(l)}</summary><pre>${esc(l.detail)}</pre>${l.result ? `<p>檢查結果</p><pre>${esc(l.result)}</pre>` : ''}</details>` : esc(l.text) + st(l))
   $('log').innerHTML = d.log.map(l => `<div class="${esc(l.kind)}${l.kind === 'ai' ? ' md' : ''}">${l.kind === 'ai' ? md.block(l.text) : l.kind === 'tool' ? tool(l) : esc(l.text)}</div>`).join('') + (d.status === 'done' ? doneCard() : '') + (d.running ? '<div class="info">AI 正在處理</div>' + d.queue.map(q => `<div class="user wait"><b>待送</b>${esc(q)}</div>`).join('') : d.pending ? `<div class="row"><button class="go" data-a="pending">${d.pending.type === 'questions' ? '前往回答問題' : '前往審稿'}</button></div>` : '')
   if (end) sc.scrollTop = sc.scrollHeight
 }
 
-/** 完成後的下一步：開檔、匯出。 */
+/** 還沒處理的「待補」與頁碼代碼。link：頁碼可以點，跳到那一頁。 */
+function issueList(l, link) {
+  const li = (x, i) => `<li>${link ? `<button class="link" data-spot="${x.page}" data-file="${esc(link)}">P${x.page}</button>` : `P${x.page}`} ${x.where && x.where !== '投影片文字' ? `（${esc(x.where)}）` : ''}${esc(x.text)}</li>`
+  const part = (kind, t) => { const p = l.filter(x => x.kind === kind); return p.length ? `<p><strong>${t}（${p.length} 處）</strong></p><ul>${p.slice(0, 30).map(li).join('')}${p.length > 30 ? `<li>另有 ${p.length - 30} 處</li>` : ''}</ul>` : '' }
+  return part('todo', '還有「待補」') + part('ref', '頁碼代碼沒有換成頁碼')
+}
+/** 完成後的下一步：開檔、匯出。主要的檔案是製作版，頁碼代碼已經換成實際頁碼。 */
 function doneCard() {
-  const f = S.deck.files?.pptx || [], p = (f.find(x => x.path === S.deck.final) || f[0])?.path
-  return `<section class="card grid finish"><h2>簡報完成</h2>${p ? `<p class="pre">${esc(p)}</p><div class="row"><button class="go" data-pptx="${esc(p)}" data-a="openpptx">用 PowerPoint 開啟</button><button data-pptx="${esc(p)}" data-a="exportpptx">匯出 pptx</button></div>` : ''}<p class="dim">交給別人時，請用「匯出 pptx」。整個資料夾裡還有問答、評語與舊版，對方也看得到。pptx 的備註欄會一起匯出，請先確認內容。</p><p class="dim">還要修改時，可以繼續寫評語，或在下方告訴 AI。</p></section>`
+  const f = S.deck.files?.pptx || [], d = S.deck.delivery, src = f.find(x => x.path === S.deck.final)?.path, has = f.some(x => x.path === d?.path)
+  const p = has ? d.path : d?.state === 'failed' || !src ? src || f[0]?.path : '', file = (x, t) => (f.some(y => y.path === x) ? `<li><span class="pre">${esc(x)}</span>：${t}<button class="link" data-pptx="${esc(x)}" data-a="openpptx">開啟</button></li>` : '')
+  const wait = d?.making && d.state !== 'stale', stem = src?.replace(/\.pptx$/i, '')
+  const body = wait || !p ? (src ? '<p>正在產生要交付的檔案。</p>' : '') : `<p class="pre"><strong>${esc(p)}</strong></p>${d?.state === 'failed' ? `<p class="err">製作版沒有產生成功，以上是原本的完稿：${esc(d.error)}</p><div><button data-a="remake">重新產生</button></div>` : ''}
+    ${d?.state === 'edited' ? '<p class="dim">你改過這份檔案，以你改過的內容為準。</p>' : ''}${d?.state === 'stale' ? '<div class="warn"><strong>這份製作版不是最新的完稿</strong><p>完稿之後又有修改，但你改過這份製作版，所以沒有自動更新。重新產生前，目前這一份會先存成一版。</p><div class="row"><button data-a="remake">用最新的完稿重新產生</button><button data-a="keepmade">沿用目前這一份</button></div></div>' : ''}
+    ${d?.issues?.length ? `<div class="warn issues">${issueList(d.issues, p)}</div>` : ''}<div class="row"><button class="go" data-pptx="${esc(p)}" data-a="openpptx">用 PowerPoint 開啟</button><button data-pptx="${esc(p)}" data-a="exportpptx">匯出 pptx</button></div>
+    ${has && src && src !== p ? `<details><summary>其他檔案</summary><ul>${file(src, '完稿工作檔，之後請 AI 修改的是這一份。頁碼代碼還沒換掉，不要直接交出去。')}${file(stem + '_AI初稿.pptx', '同意完稿時的內容，供日後比對你改了什麼。')}</ul></details>` : ''}`
+  return `<section class="card grid finish"><h2>簡報完成</h2>${body}<p class="dim">交給別人時，請用「匯出 pptx」。整個資料夾裡還有問答、評語與舊版，對方也看得到。pptx 的備註欄會一起匯出，請先確認內容。</p><p class="dim">還要修改時，可以繼續寫評語，或在下方告訴 AI。</p></section>`
 }
 
 // ---- 逐題回答 ----
@@ -290,23 +305,47 @@ function unsent() {
 }
 const others = () => unsent().filter(x => x.target !== R.target)
 
-// 看過的頁面以內容記錄：內容改了就回到未看。s：看過的內容 → 在哪一版看到它是改過的；p：看過的頁碼；last：上次載入的各頁內容
+// 看過的頁面以內容記錄：內容改了就回到未看。
+// s：看過的內容；v：目前載入的是哪一版；now：這一版各頁的內容；prev：你上次看到的各頁內容，用來判斷「有修改」與「新增」
 const mtimeOf = t => S.deck.files.pptx.find(p => p.path === t)?.mtime
 const nowKey = () => (isDeck() ? mtimeOf(R.target) : S.deck.files.hash?.[R.target])
-const seenRec = () => S.deck.drafts['s:' + R.target] || { s: {}, p: [], last: [], v: null }
+const seenRec = () => S.deck.drafts['s:' + R.target] || { s: {}, v: null, now: [], prev: null }
 function look(sl, page) {
-  const old = seenRec(), key = R.key; let { s, p, last, v } = old
-  if (v !== key) { s = Object.fromEntries(Object.entries(s).filter(([k]) => last.includes(k))); last = sl.map(x => x.sig); v = key }
-  const x = sl[page]
-  if (!(x.sig in s)) s = { ...s, [x.sig]: p.includes(x.page) ? key : 0 }
-  if (!p.includes(x.page)) p = [...p, x.page]
-  if (s !== old.s || p !== old.p || v !== old.v) draft('s:' + R.target, { s, p, last, v })
+  let r = seenRec()
+  if (r.last) { // 舊版的紀錄只有指紋與頁碼
+    const to = new Map(sl.map(x => [x.was, x.sig])), sig = k => to.get(k) || k
+    r = { s: Object.fromEntries(Object.keys(r.s).map(k => [sig(k), 1])), v: r.v, now: r.last.map((k, i) => ({ sig: sig(k), page: i + 1 })), prev: null }
+    if (r.v === R.key) r.now = pages.note(sl)
+  }
+  if (r.v !== R.key) {
+    const now = pages.note(sl), same = r.now.length === now.length && now.every((x, i) => x.sig === r.now[i].sig)
+    if (same) r = { ...r, v: R.key, now }
+    else {
+      const was = r.prev && pages.pair(r.prev, r.now).of // 還沒看過就又改了的頁，仍和更早看過的內容比
+      const prev = r.v === null ? null : r.now.flatMap((x, i) => (x.sig in r.s || !was ? [x] : was[i] < 0 ? [] : [{ ...r.prev[was[i]], page: x.page }]))
+      if (r.v !== null) follow(r.now, now)
+      r = { s: Object.fromEntries(Object.entries(r.s).filter(([k]) => r.now.some(x => x.sig === k))), v: R.key, now, prev }
+    }
+  }
+  if (!(sl[page].sig in r.s)) r = { ...r, s: { ...r.s, [sl[page].sig]: 1 } }
+  if (r !== S.deck.drafts['s:' + R.target]) draft('s:' + R.target, r)
 }
+/** 頁碼變動後，還沒送出的評語跟著原本那一頁走。 */
+function follow(old, now) {
+  const { of } = pages.pair(old, now), to = p => { const i = old.findIndex(x => x.page === p), j = i < 0 ? -1 : of.indexOf(i); return j < 0 ? (i < 0 ? p : 0) : now[j].page }
+  const fix = c => { const p = c.page && to(c.page); if (!c.page || p === c.page) return c; return p ? { ...c, page: p } : { ...c, page: undefined, region: undefined, object: `${c.object}（原 P${c.page}，這一頁已不在）` } }
+  for (const k of ['c:', 'e:']) { const l = S.deck.drafts[k + R.target]; if (l?.length) { const n = l.map(fix); if (n.some((x, i) => x !== l[i])) draft(k + R.target, n) } }
+  if (R.draft) Object.assign(R.draft, fix(R.draft))
+}
+let pairs = {} // 配對結果，內容沒變就不重算
+const memo = (name, key, make) => { if (pairs[name]?.key !== key) pairs[name] = { key, v: make() }; return pairs[name].v }
 function seenState(x) {
-  const { s, p, v } = seenRec()
-  if (x.sig in s) return { seen: true, changed: !!v && s[x.sig] === v }
-  return { seen: false, changed: p.includes(x.page) }
+  const { s, v, now, prev } = seenRec(), seen = x.sig in s
+  if (!prev || !now) return { seen, changed: '' }
+  const { of } = memo('seen', R.target + v + prev.length, () => pages.pair(prev, now)), j = now.findIndex(p => p.page === x.page)
+  return { seen, changed: j < 0 ? '' : of[j] < 0 ? '新增' : prev[of[j]].sig !== x.sig ? '有修改' : '' }
 }
+const TAGS = /_(AI初稿|製作版|發布版)\.pptx$/i
 /** 目前檔案的版本清單；R.ver 是正在查看的舊版編號，0 代表目前的檔案。 */
 const FILE = { brief: 'brief.md', storyline: 'storyline.md', ghostdeck: 'ghostdeck.md' }
 const versions = () => S.deck.versions?.[FILE[R.target] || R.target] || []
@@ -329,10 +368,10 @@ function slides(path = shown()) {
     const h = Math.min(20, 58 / Math.max(1, p.points.length))
     p.points.forEach((t, i) => sh.push({ name: `支撐點 ${i + 1}`, cls: '', text: t, box: [c ? 59 : 5, 27 + i * h, c ? 36 : 90, h - 2] }))
     sh.push({ name: '資料來源', cls: 'src', text: '資料來源：' + p.source, box: [5, 90, 90, 6] })
-    return { page: p.page, sig: p.sig, title: p.title, tag: p.appendix ? '附錄' : '', shapes: sh, note: p.note }
+    return { page: p.page, sig: p.sig, title: p.title, tag: p.appendix ? '附錄' : '', shapes: sh, note: p.note, marks: p.marks || [] }
   })
   const d = R.data[path]; if (!d?.slides) return []
-  return d.slides.map(s => ({ page: s.page, sig: s.sig, title: s.shapes.find(x => x.text)?.text || '（無文字）', tag: s.hidden ? '隱藏' : '', image: s.image, shapes: s.shapes.map(x => ({ ...x, cls: s.image ? '' : 'wire' })) }))
+  return d.slides.map(s => ({ page: s.page, sig: s.sig, was: s.was, marks: s.marks || [], title: s.shapes.find(x => x.text)?.text || '（無文字）', tag: s.hidden ? '隱藏' : '', image: s.image, shapes: s.shapes.map(x => ({ ...x, cls: s.image ? '' : 'wire' })) }))
 }
 /** 檔案有更新時，先留著目前的畫面，新的產生好再換。 */
 async function loadDeck(t = shown()) {
@@ -363,7 +402,7 @@ function panel(wide) {
 }
 // 重畫會換掉整個畫面：記住捲動位置，換頁後停在原處
 function drawReview() {
-  const ps = $('pscroll')?.scrollTop || 0, ms = $('main').scrollTop, old = document.querySelector('.pages'), same = old && old.dataset.target === shown()
+  const ps = $('pscroll')?.scrollTop || 0, ms = $('main').scrollTop, old = document.querySelector('.pages'), key = old?.dataset.target, same = !!old && (key === shown() || (key === 'cmp' && !!R.cmp))
   const at = same && { top: old.scrollTop, left: old.scrollLeft, main: $('main').scrollTop, focus: old.contains(document.activeElement) }
   sync(); if ($('note')) R.shut = !$('note').open
   paintReview()
@@ -385,13 +424,13 @@ function paintReview() {
     if (S.deck.pending) { drawList(); markQ() }
     return
   }
-  if (!ts.some(t => t[0] === R.target)) { move({ target: S.deck.files.pptx?.[0]?.path || ts[ts.length - 1][0] }) }
+  if (!ts.some(t => t[0] === R.target)) { const l = S.deck.files.pptx || []; move({ target: (l.find(f => f.path === S.deck.final) || l.find(f => !/_(AI初稿|製作版|發布版)\.pptx$/i.test(f.path)) || l[0])?.path || ts[ts.length - 1][0] }) }
   if (R.ver && !viewing()) R.ver = 0
   const lost = isLost() && !viewing()
   if (viewing() || (isDeck() && !lost)) loadDeck()
   const ver = viewing()
   // 只直接列出目前這一份 pptx，其餘收進選單
-  const files = S.deck.files.pptx, main = files.find(f => f.path === S.deck.pending?.pptx) || S.deck.lost.filter(n => n === S.deck.pending?.pptx).map(path => ({ path }))[0] || files.find(f => !/_AI初稿\.pptx$/i.test(f.path)) || files[0] || S.deck.lost.map(path => ({ path }))[0]
+  const files = S.deck.files.pptx, main = files.find(f => f.path === S.deck.pending?.pptx) || S.deck.lost.filter(n => n === S.deck.pending?.pptx).map(path => ({ path }))[0] || files.find(f => f.path === S.deck.final) || files.find(f => !/_(AI初稿|製作版|發布版)\.pptx$/i.test(f.path)) || files[0] || S.deck.lost.map(path => ({ path }))[0]
   const waiting = unsent(), count = t => { const x = waiting.find(x => x.target === t); return x ? `（${x.n + x.u} 則未送）` : '' }
   const isMore = t => /\.pptx$/i.test(t[0]) && t[0] !== main?.path, more = ts.filter(isMore), tabs = ts.filter(t => !isMore(t))
   const pick = `<div class="row" style="margin-bottom:14px">${tabs.map(t => `<button data-target="${esc(t[0])}" aria-pressed="${t[0] === R.target}">${esc(t[1])}${count(t[0])}</button>`).join('')}${more.length ? `<select id="more" aria-label="其他 pptx"><option value="">其他 pptx（${more.length}）</option>${more.map(t => `<option value="${esc(t[0])}" ${t[0] === R.target ? 'selected' : ''}>${esc(t[1])}${count(t[0])}</option>`).join('')}</select>` : ''}${isDeck() && !lost ? '<button data-a="openpptx" class="link">用 PowerPoint 開啟</button><button data-a="exportpptx" class="link">匯出 pptx</button>' : ''}${more.some(t => t[0] === R.target) && !lost ? '<button data-a="archive" class="link">收進「舊版」資料夾</button>' : ''}${versionPick()}${!lost && older() ? `<button data-a="compare" aria-pressed="${!!R.cmp}">${R.cmp ? '結束比較' : '與舊版並排比較'}</button>` : ''}</div>`
@@ -408,9 +447,9 @@ function paintReview() {
     R.page = Math.min(R.page, sl.length - 1); if (!ver) look(sl, R.page)
     land()
     const s = sl[R.page]
-    $('main').innerHTML = pick + `<div class="rev"><div class="pages" data-target="${esc(shown())}">${sl.map((p, i) => { const n = ver ? 0 : cs().filter(c => c.page === p.page).length; return `<button data-page="${i}" aria-current="${i === R.page}"><b>P${p.page} ${p.tag}<em>${n ? n + ' 則' : ''}</em></b>${esc((R.target === 'ghostdeck' ? md.plain(p.title) : p.title).slice(0, 40))}${ver ? '' : (x => `<span class="dim">${x.seen ? '已看過' : x.changed ? '' : '未看'}${x.changed ? `<em>${x.seen ? '，' : '未看，'}有修改</em>` : ''}</span>`)(seenState(p))}</button>` }).join('')}</div>
+    $('main').innerHTML = pick + `<div class="rev"><div class="pages" data-target="${esc(shown())}">${sl.map((p, i) => { const n = ver ? 0 : cs().filter(c => c.page === p.page).length; return `<button data-page="${i}" aria-current="${i === R.page}"><b>P${p.page} ${p.tag}<em>${n ? n + ' 則' : ''}</em></b>${esc((R.target === 'ghostdeck' ? md.plain(p.title) : p.title).slice(0, 40))}${ver ? '' : (x => `<span class="dim">${x.seen ? '已看過' : x.changed ? '' : '未看'}${x.changed ? `<em>${x.seen ? '，' : '未看，'}${x.changed}</em>` : ''}</span>`)(seenState(p))}</button>` }).join('')}</div>
       <div class="grid">${stageHtml(s, d?.ratio, true)}
-      <p class="dim">${ver ? '這是舊版，只能查看。' : '拖曳圈出區域，或點一下物件，再寫評語。'}按上下鍵換頁。${s.note ? '備註：' + md.inline(s.note) : ''}</p>${isDeck() && !ver && d.m !== nowKey() ? '<p class="err">檔案有更新，正在產生新的畫面。</p>' : ''}${d?.message ? `<p class="dim">${esc(d.message)}</p>` : ''}</div>${panel()}</div>`
+      <p class="dim">${ver ? '這是舊版，只能查看。' : '拖曳圈出區域，或點一下物件，再寫評語。'}按上下鍵換頁。${s.note ? '備註：' + md.inline(s.note) : ''}</p>${s.marks?.some(m => m.kind === 'ref') && !TAGS.test(R.target) ? '<p class="dim">{ref:…} 是頁碼代碼，完稿後會自動換成實際頁碼，不用寫評語。</p>' : ''}${isDeck() && !ver && S.deck.running ? '<p class="warn">AI 執行中，可能會改到這份檔案。要在 PowerPoint 修改，請等這一輪結束。</p>' : ''}${isDeck() && !ver && d.m !== nowKey() ? '<p class="err">檔案有更新，正在產生新的畫面。</p>' : ''}${d?.message ? `<p class="dim">${esc(d.message)}</p>` : ''}</div>${panel()}</div>`
     marks()
   }
   drawEdit(R.focus); R.focus = false; drawList()
@@ -442,7 +481,7 @@ function diffLines(a, b) {
 function paintCompare(pick) {
   const v = versions().find(v => v.n === R.cmp), notes = isSaved() ? versions()[0].notes : null, d = R.data[v.path]
   loadDeck(v.path); if (isDeck()) loadDeck(R.target)
-  const head = `<div class="row cmp"><label class="in">對照<select id="cmpver">${versions().filter((x, i) => i || !isSaved()).map(x => `<option value="${x.n}" ${x.n === R.cmp ? 'selected' : ''}>第 ${x.n} 版，${when(x.at)}，${esc(x.label)}</option>`).join('')}</select></label><span class="dim">紅框或底色是不同的地方。要寫評語請先結束比較。</span></div>`
+  const head = `<div class="row cmp"><label class="in">對照<select id="cmpver">${versions().filter((x, i) => i || !isSaved()).map(x => `<option value="${x.n}" ${x.n === R.cmp ? 'selected' : ''}>第 ${x.n} 版，${when(x.at)}，${esc(x.label)}</option>`).join('')}</select></label><span class="dim">紅框或底色是不同的地方。要寫評語請先結束比較。</span>${LINES[R.target] ? '' : '<button data-a="nextdiff">下一處不同</button>'}</div>`
   const tail = notes ? `<div class="card" style="margin-top:14px"><h3>目前版本依這些評語修改</h3>${noteList(notes)}</div>` : ''
   const col = (t, body) => `<div class="grid"><h3>${t}</h3>${body}</div>`, nowT = '目前版本', oldT = `第 ${v.n} 版`
   if (LINES[R.target]) {
@@ -453,13 +492,16 @@ function paintCompare(pick) {
   }
   const old = slides(v.path), now = slides(R.target), wait = p => (R.data[p]?.failed ? '讀不到這一版。' : '正在產生投影片畫面')
   if (!old.length || !now.length) { $('main').innerHTML = pick + head + `<div class="card">${wait(old.length ? R.target : v.path)}</div>`; return }
-  const n = Math.max(old.length, now.length); R.page = Math.min(R.page, n - 1); R.key = isDeck() ? R.data[R.target].m : nowKey()
+  const m = memo('cmp', [R.target, R.cmp, nowKey(), old.length, now.length].join('|'), () => pages.pair(pages.note(old), pages.note(now)))
+  // 先列目前的每一頁，最後才是已刪除的；前半的順序和平常的清單相同
+  const rows = [...now.map((c, i) => [old[m.of[i]], c, m.moved.has(i)]), ...m.gone.map(i => [old[i], null])], n = rows.length; R.page = Math.min(R.page, n - 1); R.key = isDeck() ? R.data[R.target].m : nowKey()
   if (now[R.page]) look(now, R.page)
-  const l = old[R.page], c = now[R.page], same = (x, y) => x.text === y.text && x.box.every((k, i) => Math.abs(k - y.box[i]) < .3)
+  const [l, c] = rows[R.page], same = (x, y) => x.text === y.text && x.box.every((k, i) => Math.abs(k - y.box[i]) < .3)
   const twin = (x, side) => side?.shapes.find(y => (x.id !== undefined ? y.id === x.id : y.name === x.name)), diff = (p, q) => new Set(p.shapes.flatMap((x, i) => { const y = twin(x, q); return y && same(x, y) ? [] : [i] }))
-  const label = i => (!old[i] ? '新增' : !now[i] ? '已刪除' : old[i].sig !== now[i].sig ? '有修改' : ''), none = '<div class="card dim">這一版沒有這一頁。</div>'
-  $('main').innerHTML = pick + head + `<div class="rev compare"><div class="pages" data-target="cmp">${Array.from({ length: n }, (_, i) => `<button data-page="${i}" aria-current="${i === R.page}"><b>P${(now[i] || old[i]).page}</b>${esc(md.plain((now[i] || old[i]).title).slice(0, 40))}<span class="dim">${label(i) ? `<em>${label(i)}</em>` : '沒有不同'}</span></button>`).join('')}</div>
-    <div><div class="two">${col(oldT, l ? stageHtml(l, R.data[v.path]?.ratio, false, diff(l, c)) : none)}${col(nowT, c ? stageHtml(c, R.data[R.target]?.ratio, false, diff(c, l)) : none)}</div>${l && c && l.sig !== c.sig && !diff(l, c).size && !diff(c, l).size ? '<p class="dim">文字與位置相同，差異在格式、圖片或圖表。</p>' : ''}${tail}</div></div>`
+  const label = ([a, b, moved]) => (!a ? '新增' : !b ? '已刪除' : [moved && `移動，原 P${a.page}`, a.sig !== b.sig && '有修改'].filter(Boolean).join('，')), none = '<div class="card dim">這一版沒有這一頁。</div>', at = (t, p) => (p ? `${t}，P${p.page}` : t)
+  R.diffs = rows.flatMap((r, i) => (label(r) ? [i] : []))
+  $('main').innerHTML = pick + head + `<div class="rev compare"><div class="pages" data-target="cmp">${rows.map((r, i) => `<button data-page="${i}" aria-current="${i === R.page}"><b>${r[1] ? `P${r[1].page}` : `原 P${r[0].page}`}</b>${esc(md.plain((r[1] || r[0]).title).slice(0, 40))}<span class="dim">${label(r) ? `<em>${label(r)}</em>` : r[0].page !== r[1].page ? `沒有不同，原 P${r[0].page}` : '沒有不同'}</span></button>`).join('')}</div>
+    <div><div class="two">${col(at(oldT, l), l ? stageHtml(l, R.data[v.path]?.ratio, false, diff(l, c)) : none)}${col(at(nowT, c), c ? stageHtml(c, R.data[R.target]?.ratio, false, diff(c, l)) : none)}</div>${l && c && l.sig !== c.sig && !diff(l, c).size && !diff(c, l).size ? '<p class="dim">文字與位置相同，差異在格式、圖片或圖表。</p>' : ''}${tail}</div></div>`
 }
 const mark = (r, obj, n, on) => `<div class="mark ${obj ? 'obj' : ''} ${on ? 'on' : ''}" style="left:${r[0]}%;top:${r[1]}%;width:${r[2]}%;height:${r[3]}%">${n ? `<span>${n}</span>` : ''}</div>`
 /** 評語在哪一行。檔案改過後行號會移動，所以先比對當時的文字。 */
@@ -489,6 +531,14 @@ function drawEdit(focus) {
   $('edit').innerHTML = d ? `<div class="c on"><strong>${d.page ? 'P' + d.page + ' ' : ''}${esc(d.object)}</strong><div class="row">${KINDS.map(k => `<button data-kind="${k}" aria-pressed="${d.kind === k}">${k}</button>`).join('')}</div><textarea id="ct" data-k="${d.k}" aria-label="評語" placeholder="${d.kind ? '補充說明（選填）' : '選一個選項，或寫下要怎麼改'}">${esc(d.text)}</textarea><div class="row"><button class="go" data-a="keep">存成評語</button><button data-a="drop">取消</button></div><p class="dim">${MOD}+Enter 存成評語，Esc 先收起</p></div>` : ''
   if (d && focus) $('ct').focus()
 }
+/** 送出的評語在目前檔案的哪一頁。舊版的紀錄沒有當時的內容，仍用頁碼。 */
+function where(last, page) {
+  const sl = slides(), link = (i, t = '') => `<button class="link" data-goto="${i}">P${page}</button>${t}`
+  if (!last.pages?.length) { const i = sl.findIndex(s => s.page === page); return i < 0 ? `P${page}` : link(i) }
+  if (!sl.length) return `P${page}`
+  const { of } = memo('sent', [R.target, last.at, R.key, sl.length].join('|'), () => pages.pair(last.pages, pages.note(sl))), i = of.indexOf(last.pages.findIndex(x => x.page === page))
+  return i < 0 ? `P${page}（這一頁已不在）` : link(i, sl[i].page === page ? '' : `（現在是 P${sl[i].page}）`)
+}
 function drawList() {
   if (!$('list')) return
   const ver = viewing()
@@ -502,26 +552,33 @@ function drawList() {
   const at = c => (c.page ? 'P' + c.page + ' ' : '') + esc(c.object) + (c.kind ? '，' + esc(c.kind) : '')
   $('list').innerHTML = parked.map(c => `<div class="c"><span class="dim"><em>沒寫完</em> ${at(c)}</span>${c.text ? `<p>${esc(c.text)}</p>` : ''}<div class="row"><button data-resume="${c.k}">繼續寫</button><button data-toss="${c.k}">刪除</button></div></div>`).join('')
     + (l.map((c, i) => `<div class="c ${c.id === R.sel ? 'on' : ''}"><span class="dim">${i + 1}．${at(c)}</span>${c.text ? `<p>${esc(c.text)}</p>` : ''}<div class="row"><button data-see="${c.id}">查看</button><button data-edit="${c.id}">修改</button><button data-rm="${c.id}">刪除</button></div></div>`).join('') || (p?.questions?.length || parked.length ? '' : '<p class="dim">還沒有評語。</p>'))
-    + (last ? `<details class="card" id="last" ${R.lastOpen ? 'open' : ''}><summary>上一輪送出的評語（${last.list.length} 則）</summary><ol>${last.list.map(c => `<li>${c.page ? `<button class="link" data-goto="${c.page}">P${c.page}</button> ` : ''}${esc(c.object)}：${esc([c.kind, c.text].filter(Boolean).join('，'))}</li>`).join('')}</ol></details>` : '')
+    + (last ? `<details class="card" id="last" ${R.lastOpen ? 'open' : ''}><summary>${when(last.at)} 送出的評語（${last.list.length} 則）</summary><ol>${last.list.map(c => `<li>${c.page ? where(last, c.page) + ' ' : ''}${esc(c.object)}：${esc([c.kind, c.text].filter(Boolean).join('，'))}</li>`).join('')}</ol></details>` : '')
   const paged = R.target && !LINES[R.target], sl = paged ? slides() : [], un = sl.filter(s => !seenState(s).seen).length, un2 = sl.filter(s => { const x = seenState(s); return !x.seen && x.changed }).length
-  const ghost = R.target === 'ghostdeck', ok = S.deck.files.approval === 'valid', label = ghost ? '核准 ghost deck' : own ? (a ? '同意，並送出回答' : '同意，繼續下一步') : ''
+  const ghost = R.target === 'ghostdeck', ok = S.deck.files.approval === 'valid', label = ghost ? '核准 ghost deck' : own ? (stage() === 'final' ? '同意完稿' + (a ? '，並送出回答' : '') : a ? '同意，並送出回答' : '同意，繼續下一步') : ''
   const isAsk = p?.type === 'questions', miss = isAsk || own ? missing() : 0, d = R.data[shown()]
   const stop = run ? 'AI 執行中。' : R.wait ? 'AI 有新的內容，請先按上方的「查看」。' : R.draft ? '有一則評語正在寫，請先存成評語或取消。' : l.length ? '有評語還沒送出。' : parked.length ? `有 ${parked.length} 則評語沒寫完。` : ghost && a ? '有回答還沒送出。' : own && miss ? `還有 ${miss} 題必填沒有回答。`
-    : S.deck.alerts.some(x => x.name === R.target && x.kind !== 'moved') ? '這份 pptx 在核准前被改寫，請先處理上方的提醒。'
-    : paged && !sl.length ? (d?.loading ? '投影片畫面還沒產生好。' : '讀不到這份檔案，不能同意。') : R.key !== nowKey() ? '檔案有更新，正在重新載入。' : un ? `還有 ${un} 頁未看${un2 ? `，其中 ${un2} 頁有修改` : ''}。` : ''
-  const why = stop || (ghost ? (S.deck.files.todo ? `有 ${S.deck.files.todo} 處「待補」，核准後會照樣標示。` : '核准後才會開始產生 pptx。') : a ? '同意會進入下一步。另一個按鈕會請 AI 修改，再請你審一次。' : '')
+    : S.deck.alerts.some(x => x.name === R.target && !['moved', 'overwritten', 'source'].includes(x.kind)) ? '這份 pptx 在核准前被改寫，請先處理上方的提醒。'
+    : paged && !sl.length ? (d?.loading ? '投影片畫面還沒產生好。' : '讀不到這份檔案，不能同意。') : R.key !== nowKey() ? '檔案有更新，正在重新載入。' : un ? `還有 ${un} 頁未看${un2 ? `，其中 ${un2} 頁有修改或新增` : ''}。` : ''
+  const todo = sl.flatMap(s => s.marks.filter(m => m.kind === 'todo').map(m => ({ ...m, page: s.page }))), todoBox = todo.length && (own || ghost) ? `<details class="warn issues" id="todo" ${R.todoOpen ? 'open' : ''}><summary>還有 ${todo.length} 處「待補」：${[...new Set(todo.map(x => 'P' + x.page))].slice(0, 8).join('、')}${new Set(todo.map(x => x.page)).size > 8 ? ' 等' : ''}</summary>${issueList(todo, R.target)}</details>` : ''
+  const why = stop || (ghost ? (todo.length ? '「待補」核准後會照樣標示。' : '核准後才會開始產生 pptx。') : a ? '同意會進入下一步。另一個按鈕會請 AI 修改，再請你審一次。' : '')
   const names = rest.map(x => `${esc(nameOf(x.target))} ${x.n + x.u} 則${x.n ? x.u ? `（${x.u} 則沒寫完）` : '' : '（沒寫完）'}`).join('、'), sendable = rest.some(x => x.n)
   if (R.sure && !stop && label && rest.length) {
     $('done').innerHTML = `<strong>其他文件還有評語沒送給 AI</strong><p>${names}</p>${sendable ? '<button class="go" data-a="submitAll">先送出評語，這次不同意</button>' : ''}<button data-a="approve">先不送，照樣${ghost ? '核准' : '同意'}</button><button class="link" data-a="unsure">取消</button><p class="dim">不送的評語會留在清單裡。</p>`
     return
   }
   // 主要按鈕是現在該按的那一個：可以同意時是同意，有評語要送時是送出
+  if (!S.deck.started) {
+    const n = unsent().reduce((k, x) => k + x.n, 0)
+    $('done').innerHTML = `<p>${n ? `已存 ${n} 則評語，按「開始」時會和任務說明一起送出。` : '現在寫的評語會先存著，按「開始」時和任務說明一起送出。'}</p><button class="go" data-a="tostart">前往填寫任務說明</button>`
+    return
+  }
   const parts = [a?.n && ` ${a.n} 題回答`, a?.extra && '補充說明', l.length && ` ${l.length} 則評語`].filter(Boolean).join('、'), can = label && !(ghost && ok) && !stop, any = l.length || a
   const text = isAsk && miss ? `還有 ${miss} 題必填` : !any ? (p?.questions?.length ? '沒有待送出的回答或評語' : '沒有待送出的評語') : isAsk ? '送出' + parts : can ? '先不同意，請 AI 依回答修改' : `送出${parts}，請 AI 修改`
   const submitBtn = any || !label ? `<button class="${can ? '' : 'go'}" data-a="submit" ${any && !R.draft && !(isAsk && miss) ? '' : 'disabled'}>${text}</button>` : ''
   const approveBtn = !label ? '' : ghost && ok ? `<strong>已核准</strong><p class="dim">${S.deck.approvedAt ? when(S.deck.approvedAt) + '，' : ''}由你在這個應用核准。</p>` : `<button class="${can || !any ? 'go' : ''}" data-a="approve" ${stop ? 'disabled' : ''}>${label}</button><p class="dim">${why}</p>`
   const stale = (isDeck() || own) && !ghost && ['template', 'final'].includes(p?.stage) && S.deck.files.approval !== 'valid' ? `<div class="warn"><strong>${S.deck.files.approval === 'stale' ? 'ghost deck 核准後有變更，核准已失效。' : 'ghost deck 還沒有核准。'}</strong><p>這份 pptx 和目前的 ghost deck 可能不一致。建議先看過 ghost deck 並重新核准。</p><button data-a="toghost">前往 ghost deck</button></div>` : ''
-  $('done').innerHTML = `${stale}${can ? approveBtn + submitBtn : submitBtn}${isAsk ? '<p class="dim">沒有回答的題目會標為「待補」。</p>' : ''}${rest.length ? `<p class="err">其他文件還有評語沒送出：${names}</p>${sendable ? `<button data-a="submitAll" ${R.draft || (isAsk && miss) ? 'disabled' : ''}>全部一起送出</button>` : ''}` : ''}${!can && label ? approveBtn : ''}${!label && R.draft ? '<p class="dim">有一則評語正在寫，請先存成評語或取消。</p>' : ''}${ghost && S.deck.files.approval === 'stale' ? `<p class="err">核准後內容有變更，需要重新核准。</p><p class="pre dim">${esc(S.deck.files.changes)}</p>` : ''}${ghost && !ok && S.deck.files.foreign ? '<p class="err">資料夾裡有一份核准紀錄，但不是你在這個應用按下的，不採用。請看過後核准。</p>' : ''}`
+  if ($('todo')) R.todoOpen = $('todo').open
+  $('done').innerHTML = `${todoBox}${stale}${can ? approveBtn + submitBtn : submitBtn}${isAsk ? '<p class="dim">沒有回答的題目會標為「待補」。</p>' : ''}${rest.length ? `<p class="err">其他文件還有評語沒送出：${names}</p>${sendable ? `<button data-a="submitAll" ${R.draft || (isAsk && miss) ? 'disabled' : ''}>全部一起送出</button>` : ''}` : ''}${!can && label ? approveBtn : ''}${!label && R.draft ? '<p class="dim">有一則評語正在寫，請先存成評語或取消。</p>' : ''}${ghost && S.deck.files.approval === 'stale' ? `<p class="err">核准後內容有變更，需要重新核准。</p><p class="pre dim">${esc(S.deck.files.changes)}</p>` : ''}${ghost && !ok && S.deck.files.foreign ? '<p class="err">資料夾裡有一份核准紀錄，但不是你在這個應用按下的，不採用。請看過後核准。</p>' : ''}`
 }
 function begin(d) { if (viewing()) { say('這是舊版，只能查看。要寫評語請回到目前版本。'); return } 
   leave()
@@ -594,7 +651,8 @@ $('main').onclick = async e => {
   else if (d.line) begin({ line: +d.line, object: lineName(b) })
   else if (d.el) { if (moved) return; const s = slides()[R.page], x = s.shapes[d.el]; begin({ page: s.page, region: x.box, obj: 1, object: label(x), objectId: x.id }) }
   else if (d.kind) { sync(); R.draft.kind = R.draft.kind === d.kind ? '' : d.kind; drawEdit(true); sync() }
-  else if (d.goto) { const i = slides().findIndex(s => s.page === +d.goto); if (i < 0) say('這一頁已經不在了'); else { move({ target: R.target, page: i }); R.lastOpen = true; drawReview() } }
+  else if (d.goto) { move({ target: R.target, page: +d.goto }); R.lastOpen = $('last')?.open ?? R.lastOpen; drawReview() }
+  else if (d.spot) { move({ target: d.file, page: +d.spot - 1 }); if (view === 'review') drawReview(); else go('review') }
   else if (d.resume) { leave(); const x = es().find(x => x.k === d.resume); if (!x) return; R.draft = { ...x }; R.focus = true; if (x.page) R.page = Math.max(0, slides().findIndex(s => s.page === x.page)); drawReview() }
   else if (d.toss) { dropEs(d.toss); drawReview() }
   else if (d.see || d.edit) {
@@ -631,6 +689,7 @@ addEventListener('keydown', e => {
 const actions = {
   settings: () => go('settings'),
   pick: () => update('deckPick'),
+  review: () => { move({ target: unsent()[0]?.target }); go('review') },
   pending: () => go(pendingView(S.deck.pending)),
   async files() { const n = await act('pickFiles'); if (n?.names.length) { const t = S.deck.drafts.task || {}; draft('task', { text: $('task').value, files: [...new Set([...(t.files || []), ...n.names])], copied: [...(t.copied || []), ...n.copied] }) } drawChat() },
   plain(b) { form.plainOk = b.dataset.base; if (b.dataset.then === 'save') $('conn').requestSubmit(); else document.querySelector('[data-a=test]').click() },
@@ -649,12 +708,29 @@ const actions = {
   async ca() { if (await update('pickCa')) drawSettings() },
   async recheck() { env = null; $('env').innerHTML = '<p class="dim">檢查中</p>'; drawEnv() },
   async install(b) { b.disabled = true; b.textContent = '安裝中，約需幾分鐘'; const r = await act('envInstall'); if (r) env = r; drawEnv() },
+  nextdiff() { const l = R.diffs || []; if (!l.length) { say('兩版內容相同'); return } move({ target: R.target, page: l.find(i => i > R.page) ?? l[0] }); drawReview() },
   compare() { leave(); R.cmp = R.cmp ? 0 : R.ver || older().n; R.ver = 0; R.land = true; drawReview() },
   current: () => { R.ver = 0; drawReview() },
   async restore(b) { const n = +b.dataset.n || R.ver, s = await act('restore', { name: FILE[R.target] || R.target, key: R.target, n }); if (s) { R.ver = 0; take(s); say(`已還原成第 ${n} 版的內容`) } },
   archive: () => update('archive', R.target),
-  openpptx: b => act('openFile', b.dataset.pptx || shown()),
-  async exportpptx(b) { const f = await act('exportPptx', b.dataset.pptx || shown()); if (f) say('已匯出到 ' + f) },
+  async openpptx(b) {
+    if (S.deck.running && !await choose('AI 正在執行，可能會改到這份檔案', '<p>可以先開啟來看。要修改的話，請等這一輪結束再改並存檔，避免被 AI 的修改蓋掉。</p>', [['go', '仍要開啟', 1]])) return
+    act('openFile', b.dataset.pptx || shown())
+  },
+  async exportpptx(b) {
+    const rel = b.dataset.pptx || shown(), made = S.deck.delivery?.path; let r = await act('exportPptx', { rel })
+    if (r?.issues) {
+      const swap = r.issues.some(x => x.kind === 'ref') && rel === S.deck.final && made && made !== rel
+      const how = await choose('這份 pptx 還有沒處理的內容', `<div class="scroll issues">${issueList(r.issues)}</div>${swap ? `<p>頁碼代碼在「${esc(made)}」裡已經換成實際頁碼。</p>` : ''}`, [...(swap ? [['made', '改匯出製作版', 1]] : []), ['sure', '仍要匯出', !swap]])
+      if (!how) return
+      if (how === 'made') return actions.exportpptx({ dataset: { pptx: made } })
+      r = await act('exportPptx', { rel, sure: true })
+    }
+    if (r?.to) say('已匯出到 ' + r.to)
+  },
+  remake: () => update('remake'),
+  keepmade: () => update('remake', 'keep'),
+  tostart: () => go('chat'),
   toghost() { move({ target: 'ghostdeck' }); drawReview() },
   async keep() {
     sync(); const d = R.draft; if (!filled(d)) { say('請選一個選項，或寫下評語'); return }
@@ -668,17 +744,19 @@ const actions = {
   unsure() { R.sure = false; drawList() },
   async approve(b) {
     if (others().length && !R.sure) { R.sure = true; drawList(); return }
+    const todo = stage() === 'final' && R.target !== 'ghostdeck' ? slides().flatMap(s => s.marks.filter(m => m.kind === 'todo').map(m => ({ ...m, page: s.page }))) : []
+    if (todo.length && !await choose('完稿還有「待補」，要照樣同意嗎？', `<div class="scroll issues">${issueList(todo)}</div><p>同意後仍可以在 PowerPoint 補上，或再請 AI 修改。</p>`, [['go', '照樣同意', 1]])) return
     b.disabled = true; R.sure = false
     const s = await act('approve', { target: R.target === 'ghostdeck' ? 'ghostdeck' : stage(), shown: R.key, review: answered()?.send })
     if (s) { ans = noAns(); take(s); go('chat') } else { await update('state'); drawReview() }
   },
 }
+const groupsOf = l => l.map(t => ({ target: FILE[t] || t || '', key: 'c:' + t, comments: S.deck.drafts['c:' + t] || [] }))
 async function submit(targets) {
   if (busy) return; busy = true
-  const file = t => ({ brief: 'brief.md', storyline: 'storyline.md', ghostdeck: 'ghostdeck.md' })[t] || t || ''
   try {
     const a = answered(); R.sure = false
-    await ask('comments', { groups: targets.map(t => ({ target: file(t), key: 'c:' + t, comments: S.deck.drafts['c:' + t] || [] })), review: a?.send })
+    await ask('comments', { groups: groupsOf(targets), review: a?.send })
     for (const t of targets) delete S.deck.drafts['c:' + t]
     if (a) { delete S.deck.drafts[ans.id]; ans = noAns() }
     go('chat')

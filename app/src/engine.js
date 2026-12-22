@@ -9,6 +9,7 @@ import { z } from 'zod'
 import { Versions } from './versions.js'
 import { reaches, scriptsIn } from './command.js'
 import { Sources } from './sources.js'
+import { Edits } from './edits.js'
 
 const GUIDE = `
 你在桌面應用「簡報審稿台」裡執行 deck-kit 簡報流程。使用者看到的是卡片與投影片畫面，不是終端機。以下規則優先於 deck-kit skill 裡的對應說明：
@@ -19,7 +20,8 @@ const GUIDE = `
 - 使用者以畫面上的「核准」按鈕核准 ghost deck，不需要輸入 /approve-ghost，也不要請使用者輸入。核准後你會收到通知。
 - 收到評語時，只修改被點名的頁面與物件。逐則說明處理結果，不同意或做不到的要說明原因。改完再次呼叫 request_review。
 - 目前工作目錄就是簡報資料夾，所有檔案都放在這裡。產生 pptx 時，把程式存成這個資料夾裡的 .py 檔，用 python-pptx 製作後再執行。
-- 整份簡報只用一個 pptx 檔名：樣板頁、量產、依評語修改都寫進同一個檔，直接覆寫，不要加版本號、另存新檔或自行備份；應用每輪都會自動存版本，使用者可以還原。流程規定的「_製作版」「_發布版」「_AI初稿」各保留一份，重做時覆寫。
+- 整份簡報只用一個 pptx 檔名：樣板頁、量產、依評語修改都寫進同一個檔，直接覆寫，不要加版本號、另存新檔或自行備份；應用每輪都會自動存版本，使用者可以還原。使用者同意完稿後，「_製作版」與「_AI初稿」由應用產生，不要執行 finalize_deck.py --edition 製作版，也不要自己另存；「_發布版」照流程輸出，重做時覆寫。
+- 使用者對「_製作版」寫評語或手動改過它時，先把這些修改帶回原本的工作檔，再改工作檔並重新送審，不要直接改製作版。
 - 訊息提到使用者手動改過 pptx 時，以目前的檔案為底修改，不要重新產生而蓋掉使用者的修改。
 - 使用者放進資料夾的原始素材只能讀取，不要改寫、改名或刪除。需要整理素材時另存新檔。
 - 評語只有類型、沒有文字時，依類型和圈選位置判斷怎麼改；要用到素材沒有的數字或事實時標「待補」，不要自行編寫。
@@ -79,6 +81,9 @@ export function isCheckScript(cmd, pluginDir) {
       || (path.basename(parts[2]) === 'gate.py' && parts[3] === '--selftest' && parts.length === 4))
 }
 
+/** 檢查腳本以 1 結束有兩種：檢查出問題（有報告），或腳本本身出錯。 */
+export function foundIssues(text, failed) { return !!failed && /^(Exit code 1\b)/.test(text) && /^#{1,2} \S/m.test(text) && !/Traceback \(most recent call last\)|^\w*Error:/m.test(text) }
+
 export class Engine extends EventEmitter {
   /** store：{ sessionId, pending, log, cost }，由呼叫端負責存檔（事件 'save'）。 */
   constructor({ deck, env, model, store, cliPath }) {
@@ -91,6 +96,8 @@ export class Engine extends EventEmitter {
     this.permissions = new Map()
     this.autoRun = false
     this.commands = new Set() // 執行中的指令
+    this.asking = new Set() // 其中還在等使用者同意的
+    this.edits = new Edits(deck, this.versions)
     this.queue = []
   }
 
@@ -167,6 +174,9 @@ export class Engine extends EventEmitter {
       const r = await this.deck.gate({ ...input, hook_event_name: 'PreToolUse' })
       if (r.deny) { this.mark(input.tool_use_id, '關卡擋下，未執行'); return deny(r.deny) }
       if (/^(Bash|PowerShell)$/.test(input.tool_name)) {
+        this.scan()
+        const why = !isCheckScript(String(input.tool_input?.command || ''), this.deck.pluginDir) && this.handEdited()
+        if (why) { this.mark(input.tool_use_id, '你剛改過檔案，未執行'); return deny(why) }
         if (!this.commands.size) this.watch()
         this.commands.add(input.tool_use_id)
         const c = String(input.tool_input?.command || '')
@@ -174,6 +184,15 @@ export class Engine extends EventEmitter {
       }
     }
     return {}
+  }
+
+  /** 記下 pptx 的變動。指令只在同意後才算執行中。 */
+  scan() { this.edits.scan(this.background || [...this.commands].some(id => !this.asking.has(id))) }
+  /** 使用者在這一輪手動改過 pptx 時，要告訴 AI 的話；每次修改只說一次。 */
+  handEdited() {
+    const l = this.edits.news(); if (!l.length) return ''
+    this.log('info', `你在 AI 執行期間改過 ${l.join('、')}，已存成一版，並請 AI 以目前的檔案為底。`)
+    return `使用者剛才手動改過 ${l.join('、')}，這個指令還沒有執行。請以目前的檔案為底，只改需要改的地方，不要整份重新產生。確認腳本會讀取目前的檔案後，再重新執行。`
   }
 
   async canUse(name, input, { signal, toolUseID }) {
@@ -197,15 +216,18 @@ export class Engine extends EventEmitter {
         if (!this.permissions.delete(id)) return
         if (!ok) { this.mark(toolUseID, '你不同意，未執行'); this.denied = input.description || (shell ? cmd.slice(0, 80) : `${name} ${p || ''}`) }
         else this.mark(toolUseID, '你已同意')
-        const same = !ok || JSON.stringify(look()) === JSON.stringify(scripts)
-        if (!same) this.mark(toolUseID, '腳本內容有變更，未執行')
+        this.scan(); this.asking.delete(toolUseID)
+        const edited = ok && shell ? this.handEdited() : ''
+        const same = !ok || (!edited && JSON.stringify(look()) === JSON.stringify(scripts))
+        if (!same) this.mark(toolUseID, edited ? '你剛改過檔案，未執行' : '腳本內容有變更，未執行')
         if (ok && same && all && shell) this.autoRun = true
         if (shell && !(ok && same)) this.finished(toolUseID) // 沒有執行
         else if (shell && this.commands.size <= 1) this.watch() // 等待同意期間使用者可能自己動過檔案
-        resolve(ok && same ? allow : { behavior: 'deny', message: same ? '使用者不同意執行這個動作。' : '等待同意期間腳本內容有變更，沒有執行。請重新執行，讓使用者看到新的內容。' })
+        resolve(ok && same ? allow : { behavior: 'deny', message: edited || same ? edited || '使用者不同意執行這個動作。' : '等待同意期間腳本內容有變更，沒有執行。請重新執行，讓使用者看到新的內容。' })
         this.emit('change')
       }
       const detail = shell ? cmd : p ? [p, input.content ?? input.new_string].filter(Boolean).join('\n\n') : JSON.stringify(input, null, 1)
+      if (shell) this.asking.add(toolUseID)
       this.permissions.set(id, { id, tool: name, shell, detail, scripts, source, outside: far ? [far] : out.paths, net: out.net, auto: shell && this.autoRun, why: input.description || '', done })
       signal?.addEventListener('abort', () => done(false))
       this.emit('change')
@@ -226,7 +248,7 @@ export class Engine extends EventEmitter {
       if (failed.length) this.log('error', '無法存下版本：' + failed.join('；'))
     } catch (e) { this.log('error', '無法存下版本：' + e.message) }
     if (!edited.length) return content
-    const text = `使用者在上一輪之後手動改過或還原了：${edited.join('、')}。請以目前的檔案為底修改，不要重新產生而蓋掉這些內容。`
+    const text = (edited.some(n => /_製作版\.pptx$/i.test(n)) ? '使用者改過製作版。請先把其中的修改帶回工作檔，再處理以下內容。' : '') + `使用者在上一輪之後手動改過或還原了：${edited.join('、')}。請以目前的檔案為底修改，不要重新產生而蓋掉這些內容。`
     return typeof content === 'string' ? `${content}\n\n${text}` : [...content, { type: 'text', text }]
   }
 
@@ -256,11 +278,18 @@ export class Engine extends EventEmitter {
     const l = this.store.log.findLast(x => x.id === id), v = { state: state ?? l?.state ?? this.marks.get(id)?.state, failed: failed || undefined }
     if (l) Object.assign(l, v); else this.marks.set(id, v)
   }
+  /** 工具的結果。檢查腳本有提醒時也以 1 結束，不算執行失敗。 */
+  result(b) {
+    const l = this.store.log.findLast(x => x.id === b.tool_use_id), text = typeof b.content === 'string' ? b.content : (b.content || []).map(c => c.text || '').join('\n')
+    if (l?.check) { const found = foundIssues(text, b.is_error); Object.assign(l, { result: text.replace(/^Exit code \d+\n/, '').slice(0, LIMIT) }); if (!b.is_error || found) { l.state = found ? '檢查完成，有提醒' : '檢查完成'; b.is_error = false } }
+    if (b.is_error && !/未執行/.test(l?.state)) this.mark(b.tool_use_id, undefined, true)
+    this.finished(b.tool_use_id)
+  }
   finished(id) { if (this.commands.delete(id) && !this.commands.size && !this.background) this.base = null }
   postTool(input) {
     if (!/^(Bash|PowerShell)$/.test(input.tool_name)) return {}
     const bad = this.guard(true).map(a => a.name)
-    this.finished(input.tool_use_id)
+    this.scan(); this.finished(input.tool_use_id)
     return bad.length ? { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: `ghost deck 還沒有經過使用者核准，但指令產生或改寫了 ${bad.join('、')}。新產生的已被移走，沒有採用。不要用其他方式產生 pptx，請先呼叫 request_review 請使用者核准。` } } : {}
   }
 
@@ -287,7 +316,9 @@ export class Engine extends EventEmitter {
       const text = `（畫面上的「${this.store.pending.title || '審閱'}」還在等使用者處理，這則訊息不是它的回答。內容不需要更動時，不必重新提問或送審。）`
       content = typeof content === 'string' ? `${content}\n\n${text}` : [...content, { type: 'text', text }]
     }
-    this.base = null; this.commands.clear(); this.background = false
+    this.base = null; this.commands.clear(); this.asking.clear(); this.background = false
+    try { this.edits.begin(); this.scan() } catch (e) { this.log('error', '無法留意 pptx 的變動：' + e.message) }
+    const eye = setInterval(() => this.scan(), 250)
     let finish
     const finished = new Promise(r => { finish = r })
     const input = (async function * () {
@@ -332,10 +363,10 @@ export class Engine extends EventEmitter {
           this.retry = null; touched = true; this.store.rewind = null; if (this.store.active) this.store.active.touched = true
           for (const b of m.message.content) {
             if (b.type === 'text' && b.text.trim()) this.log('ai', b.text)
-            else if (b.type === 'tool_use' && !b.name.startsWith('mcp__deck__')) { this.log('tool', describe(b, this.deck.dir), { id: b.id, detail: detailOf(b, this.deck.dir), ...this.marks.get(b.id) }) }
+            else if (b.type === 'tool_use' && !b.name.startsWith('mcp__deck__')) { this.log('tool', describe(b, this.deck.dir), { id: b.id, detail: detailOf(b, this.deck.dir), check: (b.name === 'Bash' && isCheckScript(String(b.input?.command || ''), this.deck.pluginDir)) || undefined, ...this.marks.get(b.id) }) }
           }
         } else if (m.type === 'user' && Array.isArray(m.message.content)) {
-          for (const b of m.message.content) if (b.type === 'tool_result') { if (b.is_error && !/未執行/.test(this.store.log.findLast(x => x.id === b.tool_use_id)?.state)) this.mark(b.tool_use_id, undefined, true); this.finished(b.tool_use_id) }
+          for (const b of m.message.content) if (b.type === 'tool_result') this.result(b)
         } else if (m.type === 'result') {
           sawResult = true
           if (m.total_cost_usd) this.store.cost = m.total_cost_usd
@@ -351,10 +382,12 @@ export class Engine extends EventEmitter {
       for (const p of [...this.permissions.values()]) p.done(false)
       if (this.commands.size || this.background) this.guard(false) // 指令中斷或在背景執行，分不清是誰改的
       this.checkSources()
+      this.scan(); clearInterval(eye); await this.checkEdits()
       try {
         const { failed } = this.versions.saveAll(roundLabel(shown), { notes })
         if (failed.length) this.log('error', '無法存下版本：' + failed.join('；'))
         if (touched) this.store.pptxSeen = this.deck.times() // 沒處理到的那一輪，手動修改的提醒下次還要再說
+        for (const n of this.edits.news()) (this.store.pptxSeen ||= {})[n] = -1 // 這一輪改過、還沒告訴 AI 的，下次再說
       } catch { /* 資料夾讀不到時沿用上次的紀錄 */ }
       this.running = false; this.waiting = false
       this.retry = null; this.store.active = null
@@ -377,6 +410,16 @@ export class Engine extends EventEmitter {
   legacySources() {
     if (this.store.known || !this.store.log.some(l => l.kind === 'ai')) return []
     return /素材檔案：(.+)/.exec(this.store.log.find(l => l.kind === 'user')?.text || '')?.[1].split('、') || [' ']
+  }
+  /** 這一輪有手動修改被蓋掉時提醒。 */
+  async checkEdits() {
+    try {
+      const { lost, kept } = await this.edits.finish()
+      for (const [n, v] of kept) this.log('info', `AI 執行期間 ${n} 另有變動，已存成第 ${v} 版。`)
+      if (!lost.length) return
+      this.store.alerts = [...(this.store.alerts || []), ...lost.map(x => ({ id: randomUUID(), kind: 'overwritten', ...x }))]
+      for (const x of lost) this.log('error', `${x.name} 在 AI 執行期間${x.sure ? '有你的手動修改' : '有變動，可能是你的手動修改'}，後來被蓋掉。已存成第 ${x.n} 版：\n${x.texts.map(t => `P${t.page} ${t.text}`).join('\n')}`)
+    } catch (e) { this.log('error', '無法檢查執行期間的手動修改，請自行比對版本紀錄：' + e.message) }
   }
   /** 這一輪有素材被改寫或刪除時提醒，由使用者決定要不要還原。 */
   checkSources() {

@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { testConnection, buildEnv, isPlain, normalizeBase, WRAPPER } from './connection.js'
 import { Deck, run } from './deck.js'
 import { QA } from './qa.js'
+import { Delivery } from './delivery.js'
 import { Engine, STAGES, leftover, answerText, answersMessage, commentsMessage, noteQuestions, reviewReply } from './engine.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -137,7 +138,7 @@ async function open(dir) {
   const qa = new QA(dir)
   try { qa.recover(data('engine', 'projects'), store.sessionId) } catch { /* 找不回舊問答時照常開啟 */ }
   engine.toolDirs = [data('python')]
-  const me = cur = { dir, deck, engine, store, qa, files: null, loaded: new Map() }
+  const me = cur = { dir, deck, engine, store, qa, files: null, loaded: new Map(), delivery: new Delivery({ deck, store, versions: engine.versions, tmpDir: app.getPath('temp') }) }
   decks.set(dir, me)
   if (from) engine.log('info', `資料夾已從 ${from} 改名或搬移，已接續原本的紀錄。`)
   if (store.queued?.length) { putBack(me, store.queued); store.queued = [] } // 上次關閉時還在排隊的內容
@@ -185,6 +186,14 @@ async function refresh(me = cur) {
   me.gone = !fs.existsSync(me.dir)
   if (me.gone) { me.fileError = '找不到簡報資料夾'; return }
   try { me.files = await me.deck.state(); me.fileError = '' } catch (e) { me.fileError = e.message }
+  if (delivering(me) && !me.delivery.ready()) deliver(me)
+}
+/** 五個步驟都完成、AI 也停下來之後，才產生要交付的檔案。 */
+const delivering = c => c.store.step === 5 && !c.store.pending && !c.engine.running && !!c.store.final
+async function deliver(c, force) {
+  if (c.making) return
+  c.making = true
+  try { await c.delivery.update(force) } catch (e) { c.engine.log('error', '無法產生製作版：' + plainError(e)) } finally { c.making = false; c.save?.(); push(c) }
 }
 /** 已經被刪掉、但版本還在的 pptx。收進「舊版」的不算。 */
 function lost(c) {
@@ -209,7 +218,7 @@ function snapshot() {
   if (cur) {
     const { engine, store } = cur, { back, again, ...halt } = store.halt || {}
     s.deck = {
-      ...summary(cur.dir), final: store.final || '', approvedAt: store.approval?.record?.approved_at || '', retry: engine.retry, gone: cur.gone, lost: cur.gone ? [] : lost(cur), halt: store.halt ? { ...halt, retry: !!again, back: back ? (back.groups?.length || back.answers || back.text || back.task ? 'content' : back.pending || 'approval' in back ? 'pending' : '') : '' } : null,
+      ...summary(cur.dir), delivery: store.final && store.step === 5 ? { ...store.delivery, making: !!cur.making || !cur.delivery.ready() } : null, final: store.final || '', approvedAt: store.approval?.record?.approved_at || '', retry: engine.retry, gone: cur.gone, lost: cur.gone ? [] : lost(cur), halt: store.halt ? { ...halt, retry: !!again, back: back ? (back.groups?.length || back.answers || back.text || back.task ? 'content' : back.pending || 'approval' in back ? 'pending' : '') : '' } : null,
       dir: cur.dir, name: path.basename(cur.dir), files: cur.files, versions: engine.versions.list(), qa: cur.qa.read(), fileError: cur.fileError, running: engine.running, queue: engine.queue.map(q => q.shown || ''), autoRun: engine.autoRun, alerts: store.alerts || [],
       log: store.log, pending: store.pending, drafts: store.drafts || {}, cost: store.cost || 0, started: !store.fresh && (!!store.sessionId || store.log.length > 0),
       permissions: [...engine.permissions.values()].map(({ done, ...p }) => p),
@@ -252,6 +261,27 @@ function clean(c) {
     page: Number.isInteger(c.page) ? c.page : undefined, object: str(c.object, 400), objectId: Number.isInteger(c.objectId) ? c.objectId : undefined,
     region: Array.isArray(c.region) && c.region.length === 4 ? c.region.map(Number) : undefined, kind: str(c.kind, 40), text: str(c.text),
     image: typeof c.image === 'string' && c.image.length < 4e6 ? c.image : undefined,
+  }
+}
+
+/** 整理要送出的評語。take：從草稿拿掉；record：真正開始執行時，記到問答紀錄與「送出的評語」。 */
+function bundle(c, groups) {
+  const list = groups.filter(g => g.comments.length).map(g => ({ target: str(g.target, 400), key: str(g.key, 500), raw: g.comments, comments: g.comments.map(clean) }))
+  const plain = g => g.comments.map(({ page, object, kind, text }) => ({ page, object, kind, text }))
+  const line = (x, i) => `${i + 1}. ${x.page ? 'P' + x.page + ' ' : ''}${x.object}：${[x.kind, x.text].filter(Boolean).join('，')}`
+  return {
+    list, back: list.map(g => ({ key: g.key, comments: g.raw })), blocks: list.flatMap(g => commentsMessage(g.target, g.comments)),
+    shown: list.map(g => `送出 ${g.comments.length} 則評語（${g.target}）\n${g.comments.map(line).join('\n')}`), notes: Object.fromEntries(list.map(g => [g.target, plain(g)])),
+    take() { for (const g of list) dropDraft(c, g.key) },
+    record(back) {
+      const d = c.store.drafts ||= {}; back.qa ||= Date.now()
+      for (const g of list) {
+        try { c.qa.addComments(g.target, plain(g), back.qa) } catch (e) { c.engine.log('error', '評語紀錄沒有存成功：' + e.message) }
+        const t = g.key.slice(2), k = 'l:' + t
+        back.last = { ...back.last, [k]: d[k] || null }
+        d[k] = { at: back.qa, list: plain(g), pages: d['s:' + t]?.now } // pages：當時每一頁的內容，頁碼變動後才對得回來
+      }
+    },
   }
 }
 
@@ -343,12 +373,19 @@ const handlers = {
     settings.recent = settings.recent.filter(d => d !== dir); saveSettings(); return snapshot()
   },
   /** 另存一份 pptx，不含問答、評語與舊版。 */
-  async exportPptx(rel) {
+  async exportPptx({ rel, sure }) {
     const c = need(), f = c.deck.inside(str(rel, 1000)); if (!/\.pptx$/i.test(f) || !fs.existsSync(f)) throw new Error('找不到這份 pptx。')
+    if (!sure) { const { issues } = await c.deck.scan(rel); if (issues.length) return { issues } }
     const r = await dialog.showSaveDialog(win, { title: '匯出 pptx', defaultPath: path.join(app.getPath('documents'), path.basename(f)), filters: [{ name: 'PowerPoint', extensions: ['pptx'] }] })
     if (r.canceled) return null
     if (path.resolve(r.filePath) === path.resolve(f)) throw new Error('這就是原本的檔案，請換一個位置或檔名。')
-    fs.copyFileSync(f, r.filePath); return r.filePath
+    fs.copyFileSync(f, r.filePath); return { to: r.filePath }
+  },
+  /** 使用者改過製作版，但決定用最新的完稿重新產生。 */
+  async remake(how) {
+    const c = need(); if (!delivering(c)) throw new Error('要等五個步驟都完成，才能產生製作版。')
+    if (how === 'keep') { c.delivery.keep(); c.save() } else await deliver(c, true)
+    await refresh(); return snapshot()
   },
   /** 使用者在畫面上看過完整網址後才開啟。 */
   async openUrl(u) { u = str(u, 4000); if (!/^https:\/\//.test(u)) throw new Error('只能開啟 https 網址。'); await shell.openExternal(u) },
@@ -373,13 +410,16 @@ const handlers = {
     c.store.drafts.task = { ...t, files: t.files.filter(f => f !== name), copied: (t.copied || []).filter(f => f !== name) }
     c.save(); return snapshot()
   },
-  start({ task, files }) {
+  start({ task, files, groups }) {
     const c = ready(), list = (files || []).map(f => str(f, 400))
     if (c.engine.running) throw new Error('已經開始了，AI 正在處理。')
     const text = str(task).trim() + (list.length ? `\n素材檔案：${list.join('、')}` : '')
-    const t = { text: str(task), files: list, copied: c.store.drafts?.task?.copied || [] }
-    dropDraft(c, 'task'); c.store.fresh = false
-    c.engine.send(`/deck-kit:deck . ${text}`, text, { back: { task: t } })
+    const t = { text: str(task), files: list, copied: c.store.drafts?.task?.copied || [] }, w = bundle(c, groups || [])
+    dropDraft(c, 'task'); c.store.fresh = false; w.take()
+    // 斜線指令要放在最後一個文字區塊，評語的截圖放在前面
+    const said = w.list.length ? `\n\n使用者已經看過資料夾裡的檔案，並留下評語。請納入 brief 與後續規劃：\n\n${w.blocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n')}` : '', images = w.blocks.filter(b => b.type === 'image')
+    const cmd = `/deck-kit:deck . ${text}${said}`, back = { task: t, groups: w.back }
+    c.engine.send(images.length ? [...images, { type: 'text', text: cmd }] : cmd, [text, ...w.shown].join('\n\n'), { back, notes: w.notes, start: () => w.record(back) })
   },
   send(text) {
     const c = ready(); text = str(text).trim(); if (!text) return
@@ -388,32 +428,24 @@ const handlers = {
   },
   /** groups：[{ target, key, comments }]，一次送出一份或多份文件的評語。 */
   comments({ groups, review }) {
-    const c = ready(), text = reply(c, review), p = c.store.pending, store = c.store
-    const list = groups.filter(g => g.comments.length).map(g => ({ target: str(g.target, 400), key: str(g.key, 500), raw: g.comments, comments: g.comments.map(clean) }))
-    const n = list.reduce((a, g) => a + g.comments.length, 0)
-    if (!n && !text) throw new Error('沒有評語或回答')
+    if (need().store.fresh || (!cur.store.sessionId && !cur.store.log.length)) throw new Error('還沒開始。評語已經存好，按「開始」時會一起送出。')
+    const c = ready(), text = reply(c, review), p = c.store.pending
+    const w = bundle(c, groups), { list } = w
+    if (!list.length && !text) throw new Error('沒有評語或回答')
     const ask = p?.type === 'questions', own = p && 'c:' + (p.pptx || p.stage)
     const answers = !!p && (!!text || (!ask && list.some(g => g.key === own)))
-    for (const g of list) dropDraft(c, g.key)
-    if (text) dropDraft(c, review.id)
-    const content = [...(text ? [{ type: 'text', text: text + (ask ? '' : '\n\n使用者還沒有同意這一版。請依回答調整，再次呼叫 request_review。') }] : []), ...list.flatMap(g => commentsMessage(g.target, g.comments))]
-    const line = (x, i) => `${i + 1}. ${x.page ? 'P' + x.page + ' ' : ''}${x.object}：${[x.kind, x.text].filter(Boolean).join('，')}`
+    w.take(); if (text) dropDraft(c, review.id)
+    const content = [...(text ? [{ type: 'text', text: text + (ask ? '' : '\n\n使用者還沒有同意這一版。請依回答調整，再次呼叫 request_review。') }] : []), ...w.blocks]
     const got = p?.questions?.filter(q => answerText(review?.answers?.[q.id])).length || 0
     const head = text && ask ? `已回答「${p.title}」${got} 題` + (got < p.questions.length ? `，${p.questions.length - got} 題標為待補` : '') + '\n' + text.split('\n').slice(2).join('\n').replace(/^(\d+\. )\[[^\]\n]+\] /gm, '$1').replaceAll('（沒有回答，請標為待補）', '待補') : text
-    const shown = [head, ...list.map(g => `送出 ${g.comments.length} 則評語（${g.target}）\n${g.comments.map(line).join('\n')}`)].filter(Boolean).join('\n\n')
-    const plain = g => g.comments.map(({ page, object, kind, text: t }) => ({ page, object, kind, text: t }))
-    const back = { groups: list.map(g => ({ key: g.key, comments: g.raw })), ...(answers ? { pending: p } : {}), ...(text ? { answers: review.answers, answersText: text } : {}) }
+    const shown = [head, ...w.shown].filter(Boolean).join('\n\n')
+    const back = { groups: w.back, ...(answers ? { pending: p } : {}), ...(text ? { answers: review.answers, answersText: text } : {}) }
     c.engine.send(content, shown, {
-      answers, back, notes: Object.fromEntries(list.map(g => [g.target, plain(g)])),
+      answers, back, notes: w.notes,
       start() {
         back.qa = Date.now()
         if (text) record(c, p, review, undefined, back.qa)
-        for (const g of list) {
-          try { c.qa.addComments(g.target, plain(g), back.qa) } catch (e) { c.engine.log('error', '評語紀錄沒有存成功：' + e.message) }
-          const k = 'l:' + g.key.slice(2), d = store.drafts ||= {}
-          back.last = { ...back.last, [k]: d[k] || null }
-          d[k] = { at: back.qa, list: plain(g) } // 改完後可以逐則對照
-        }
+        w.record(back)
       },
     })
   },
@@ -453,7 +485,8 @@ const handlers = {
         c.store.step = STAGES.indexOf(target) + 2; if (target === 'final') c.store.final = file
         if (target === 'storyline') c.engine.versions.keep('storyline.md', '已同意故事線')
         else if (file && path.dirname(c.deck.inside(file)) === c.deck.inside('.')) c.engine.versions.keep(path.basename(file), `已同意${label}`)
-        c.engine.send(`使用者已審閱並同意${label}，請繼續下一步。` + (text ? `請把以下回答套用到後續內容。\n\n${text}` : ''), `同意${label}` + (text ? '\n\n' + text : ''), { answers: true, final: target === 'final', back: { pending: p, agreed: true, ...(text ? { qa: at, answers: review.answers, answersText: text } : {}) } })
+        if (target === 'final') try { c.delivery.draft(file) } catch (e) { c.engine.log('error', '無法另存 AI 初稿：' + plainError(e)) }
+        c.engine.send((target === 'final' ? `使用者已審閱並同意完稿「${file}」。「${file.replace(/\.pptx$/i, '_製作版.pptx')}」與「_AI初稿」由應用產生，不需要你執行或另存。請附上變更摘要與待判斷清單。` : `使用者已審閱並同意${label}，請繼續下一步。`) + (text ? `請把以下回答套用到後續內容。\n\n${text}` : ''), `同意${label}` + (text ? '\n\n' + text : ''), { answers: true, final: target === 'final', back: { pending: p, agreed: true, ...(text ? { qa: at, answers: review.answers, answersText: text } : {}) } })
       }
     } finally { c.approving = false }
     await refresh(); return snapshot()
@@ -464,6 +497,11 @@ const handlers = {
     const c = need(), a = c.store.alerts?.find(x => x.id === id); if (!a) return snapshot()
     if (action === 'open') { const err = await shell.openPath(path.dirname(c.deck.inside(a.to || a.name || '.'))); if (err) throw new Error(err); return snapshot() }
     if (action !== 'ok' && c.engine.running) throw new Error('AI 執行中，請等這一輪結束或先停止。')
+    if (action === 'mend') { // 把被蓋掉的內容寫成訊息，由使用者確認後送出
+      const d = c.store.drafts ||= {}, v = c.engine.versions.list()[a.name]?.find(x => x.n === a.n)
+      d.msg = [d.msg, `我在你執行期間手動改過 ${a.name}，被後來的修改蓋掉了。請參考「${v?.path || `第 ${a.n} 版`}」，把以下內容放回目前的檔案，其他地方不要動：\n${a.texts.map(t => `P${t.page} ${t.text}`).join('\n')}`].filter(Boolean).join('\n')
+      c.store.alerts = c.store.alerts.filter(x => x !== a); c.save(); return snapshot()
+    }
     if (action === 'back') c.deck.putBack(a.to, a.name)
     let kept = ''
     if (a.kind === 'source') { if (action === 'restore') kept = c.engine.sources.restore(a.name); else if (action === 'ok') c.engine.sources.accept(a.name) } else if (action === 'restore') c.engine.versions.restore(a.name, a.n)

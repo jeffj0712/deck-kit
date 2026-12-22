@@ -29,11 +29,18 @@ def read(name):
 
 
 def parse_pages(text):
-    out = []
-    for p in ghostdeck.ordered(ghostdeck.parse_ghostdeck(text)):
+    out, pages = [], ghostdeck.ordered(ghostdeck.parse_ghostdeck(text))
+    pos = ghostdeck.positions(pages)
+
+    def show(s):  # 畫面上直接顯示頁碼，檔案裡仍是代號
+        return ghostdeck.resolve_refs(s, pos)
+
+    for p in pages:
         f = p["fields"]
-        out.append({"page": p["page"], "title": f.get("標題", ""), "points": p["points"], "chart": f.get("圖表", ""),
-                    "source": f.get("資料來源", ""), "node": f.get("故事線節點", ""), "note": f.get("備註", ""),
+        lines = [f.get("標題", "")] + p["points"] + [f.get("圖表", ""), f.get("資料來源", ""), f.get("備註", "")]
+        out.append({"page": p["page"], "title": show(f.get("標題", "")), "points": [show(x) for x in p["points"]], "chart": show(f.get("圖表", "")),
+                    "source": show(f.get("資料來源", "")), "node": f.get("故事線節點", ""), "note": show(f.get("備註", "")),
+                    "marks": [{"kind": "todo", "text": x[:80]} for x in lines if ghostdeck.TODO_RE.search(x)],
                     "appendix": ghostdeck.is_appendix(p),
                     "sig": hashlib.sha256(json.dumps([f, p["points"], p.get("chart")], ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]})
     return out

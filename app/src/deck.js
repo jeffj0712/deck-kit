@@ -69,6 +69,11 @@ export class Deck {
     } finally { fs.rmSync(out, { recursive: true, force: true }) }
   }
 
+  scan(rel) { return this.json('deliver.py', ['scan', this.inside(rel)]) }
+  /** 由完稿產生製作版到 to，並比對現有的那一份。 */
+  make(rel, to, old) { return this.json('deliver.py', ['make', this.inside(rel), to, ...(old ? [this.inside(old)] : [])]) }
+  slideTexts(files) { return this.json('deliver.py', ['texts', ...files]) }
+
   /** 最上層 pptx 的修改時間，用來判斷使用者有沒有自己改過。 */
   pptxTimes() {
     const names = fs.readdirSync(this.dir).filter(n => /\.pptx$/i.test(n) && !/^(~\$|\.)/.test(n))

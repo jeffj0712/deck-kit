@@ -26,6 +26,10 @@ export class Versions {
     if (last?.mtime === mtime) return null
     const data = fs.readFileSync(src), hash = createHash('sha256').update(data).digest('hex')
     if (last?.hash === hash) { last.mtime = mtime; this.write(index); return null }
+    return this.add(name, data, hash, mtime, label, notes)
+  }
+  add(name, data, hash, mtime, label, notes) {
+    const index = this.read(), list = Object.hasOwn(index, name) ? index[name] : [], last = list.at(-1)
     fs.mkdirSync(this.dir, { recursive: true }); this.deck.inside(path.join('.deck', 'versions'))
     const n = (last?.n || 0) + 1, { name: stem, ext } = path.parse(name), file = `${stem}_第${n}版${ext}`, to = path.join(this.dir, file)
     fs.rmSync(to, { force: true })
@@ -36,6 +40,25 @@ export class Versions {
     for (const x of old) this.remove(x.file)
     return v
   }
+  /** AI 執行期間的中間內容先放在這裡，這一輪結束時才決定要不要列入版本。回傳檔案位置。 */
+  hold(name, data) {
+    const box = path.join(this.dir, '執行中'), to = path.join(box, `${Date.now()}_${name}`)
+    fs.mkdirSync(box, { recursive: true }); this.deck.inside(path.join('.deck', 'versions', '執行中'))
+    fs.writeFileSync(to, data); return to
+  }
+  /** 把一份暫存的內容列為一版。回傳版本編號。 */
+  adopt(name, file, label) {
+    const data = fs.readFileSync(file), hash = createHash('sha256').update(data).digest('hex')
+    const had = this.read()[name]?.find(v => v.hash === hash); if (had) return had.n
+    return this.add(name, data, hash, 0, label).n
+  }
+  /** 清掉暫存。上次執行到一半就關閉時，先把留下的內容列為版本。 */
+  clearHeld(rescue) {
+    const box = path.join(this.dir, '執行中'); if (!fs.existsSync(box)) return
+    if (rescue) for (const f of fs.readdirSync(box).sort()) try { this.adopt(f.replace(/^\d+_/, ''), path.join(box, f), '上次中斷前的內容') } catch { /* 略過讀不到的 */ }
+    fs.rmSync(box, { recursive: true, force: true })
+  }
+
   remove(file) {
     const f = path.join(this.dir, path.basename(file))
     try { fs.chmodSync(f, 0o644); fs.rmSync(f) } catch { /* 已經不在 */ }
