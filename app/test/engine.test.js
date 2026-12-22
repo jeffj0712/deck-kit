@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { mock } from './mock-api.js'
 import { Deck } from '../src/deck.js'
 import { Engine, answersMessage, commentsMessage, isCheckScript, isRenderOutput, noteQuestions, reviewReply, roundLabel } from '../src/engine.js'
+import { QA, parseAnswers } from '../src/qa.js'
 import { buildEnv } from '../src/connection.js'
 
 const app = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -163,4 +164,25 @@ test('版本紀錄：有變更才存、限制數量、保留同意過的版本�
   assert.throws(() => v.restore('a.pptx', 3), /找不到/)
   assert.equal(roundLabel('使用者對這次審閱的回答：\n1. 甲\n\n送出 2 則評語（a.pptx）\n1. P1'), '依你的回答、2 則評語修改')
   assert.equal(roundLabel('同意樣板頁\n\n使用者對這次審閱的回答：'), 'AI：同意樣板頁'); assert.equal(roundLabel(), 'AI：修改')
+})
+
+test('問答紀錄會全部留存，舊版的問答可以從對話紀錄找回', async t => {
+  const { dir } = await setup(t, []), cfg = path.join(dir, 'projects'), sid = 'abc-1'
+  const ask = { type: 'questions', title: '開工前', questions: [{ id: 'd', question: '要決定什麼？' }, { id: 'e', question: '聽眾？' }] }
+  const rev = { type: 'review', stage: 'template', pptx: 'a.pptx', questions: [{ id: 'n', question: '配色可以嗎？' }] }
+  const user = (text, uuid) => JSON.stringify({ type: 'user', uuid, timestamp: '2026-12-22T01:00:00Z', message: { content: [{ type: 'text', text }] } })
+  fs.mkdirSync(path.join(cfg, 'p'), { recursive: true })
+  const first = answersMessage(ask, { d: ['核准', '編預算\n分兩期'], _reply: '先看成本' })
+  fs.writeFileSync(path.join(cfg, 'p', sid + '.jsonl'), [user('做簡報', 'a'), user(first, 'b'), user(first, 'b'), '壞掉的一行',
+    user('使用者已審閱並同意樣板頁，請繼續下一步。請把以下回答套用到後續內容。\n\n' + reviewReply(rev, { n: '可以' }) + '\n\n使用者在上一輪之後手動改過', 'c')].join('\n'))
+  const qa = new QA(dir); qa.recover(cfg, sid)
+  assert.deepEqual(qa.read().map(e => [e.stage, e.title, e.agreed, e.items, e.extra]), [
+    ['提問', '開工前', undefined, [{ q: '要決定什麼？', a: '核准、編預算\n分兩期' }, { q: '聽眾？', a: '' }], '先看成本'],
+    ['審閱', '', '樣板頁', [{ q: '配色可以嗎？', a: '可以' }], '']])
+  qa.add(rev, { n: '換一組' }); new QA(dir).recover(cfg, sid)
+  const l = new QA(dir).read()
+  assert.equal(l.length, 3); assert.equal(l[2].stage, '審閱樣板頁'); assert.equal(l[2].items[0].a, '換一組')
+  assert.equal(parseAnswers('一般訊息'), null)
+  fs.writeFileSync(path.join(dir, '.deck', 'qa.json'), '{壞'); assert.deepEqual(new QA(dir).read(), [])
+  assert.equal(fs.readdirSync(path.join(dir, '.deck')).some(f => f.startsWith('qa.json.壞檔')), true)
 })

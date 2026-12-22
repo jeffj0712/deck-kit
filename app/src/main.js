@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { testConnection, buildEnv, normalizeBase } from './connection.js'
 import { Deck, run } from './deck.js'
+import { QA } from './qa.js'
 import { Engine, answersMessage, commentsMessage, noteQuestions, reviewReply } from './engine.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -59,7 +60,9 @@ async function open(dir) {
   if (store.pending?.type === 'review') store.pending.questions ||= noteQuestions(store.pending.note) // 舊版存下的審閱沒有題目
   const deck = new Deck({ dir, pluginDir, pyDir, env: toolEnv(), tmpDir: app.getPath('temp') })
   const engine = new Engine({ deck, store, cliPath: cliPath() })
-  cur = { dir, deck, engine, store, files: null }
+  const qa = new QA(dir)
+  try { qa.recover(data('engine', 'projects'), store.sessionId) } catch { /* 找不回舊問答時照常開啟 */ }
+  cur = { dir, deck, engine, store, qa, files: null }
   const me = cur
   engine.on('save', () => writeJson(storeFile(dir), store))
   engine.on('change', () => { if (cur === me) push() })
@@ -77,7 +80,7 @@ function snapshot() {
   if (cur) {
     const { engine, store } = cur
     s.deck = {
-      dir: cur.dir, name: path.basename(cur.dir), files: cur.files, versions: engine.versions.list(), fileError: cur.fileError, running: engine.running, queued: engine.queue.length,
+      dir: cur.dir, name: path.basename(cur.dir), files: cur.files, versions: engine.versions.list(), qa: cur.qa.read(), fileError: cur.fileError, running: engine.running, queued: engine.queue.length,
       log: store.log, pending: store.pending, drafts: store.drafts || {}, cost: store.cost || 0, started: !!store.sessionId || store.log.length > 0,
       permissions: [...engine.permissions.values()].map(({ done, ...p }) => p),
     }
@@ -98,12 +101,15 @@ function ready() {
 }
 const str = (v, max = 20000) => { if (typeof v !== 'string' || v.length > max) throw new Error('內容格式不正確'); return v }
 
-/** 取出目前審閱的回答，並確認回答的是同一次審閱。 */
+/** 取出目前這組問題的回答，並確認回答的是同一組。 */
 function reply(c, r) {
   const p = c.store.pending
   if (!r) return ''
-  if (p?.type !== 'review' || p.id !== r.id) throw new Error('這次審閱已經處理過了')
-  return reviewReply(p, r.answers)
+  if (p?.id !== r.id) throw new Error('這組問題已經處理過了')
+  return p.type === 'questions' ? answersMessage(p, r.answers) : reviewReply(p, r.answers)
+}
+function record(c, r, agreed) {
+  try { c.qa.add(c.store.pending, r.answers, agreed) } catch (e) { c.engine.log('error', '問答紀錄沒有存成功：' + e.message) }
 }
 const dropDraft = (c, key) => { if (c.store.drafts) delete c.store.drafts[key] }
 
@@ -198,18 +204,15 @@ const handlers = {
     c.engine.send(`/deck-kit:deck . ${text}`, text)
   },
   send(text) { const c = ready(); text = str(text).trim(); if (text.startsWith('/')) text = ' ' + text; if (text) c.engine.send(text, text) },
-  answer({ id, answers }) {
-    const c = ready(), p = c.store.pending
-    if (p?.id !== id || p.type !== 'questions') throw new Error('這組問題已經處理過了')
-    if (c.store.drafts) delete c.store.drafts[id]
-    c.engine.send(answersMessage(p, answers), `已回答「${p.title}」的 ${p.questions.length} 題`)
-  },
   comments({ target, key, comments, review }) {
-    const c = ready(), list = comments.map(clean), text = reply(c, review)
+    const c = ready(), list = comments.map(clean), text = reply(c, review), p = c.store.pending
     if (!list.length && !text) throw new Error('沒有評語或回答')
+    if (text) record(c, review)
     dropDraft(c, str(key, 500)); if (review) dropDraft(c, review.id)
-    const content = [...(text ? [{ type: 'text', text: text + '\n\n使用者還沒有同意這一版。請依回答調整，再次呼叫 request_review。' }] : []), ...(list.length ? commentsMessage(str(target, 400), list) : [])]
-    c.engine.send(content, [text, list.length ? `送出 ${list.length} 則評語（${target}）` : ''].filter(Boolean).join('\n\n') + (list.length ? '\n' : '') + list.map((x, i) => `${i + 1}. ${x.page ? 'P' + x.page + ' ' : ''}${x.object}：${[x.kind, x.text].filter(Boolean).join('，')}`).join('\n'))
+    const ask = p?.type === 'questions'
+    const content = [...(text ? [{ type: 'text', text: text + (ask ? '' : '\n\n使用者還沒有同意這一版。請依回答調整，再次呼叫 request_review。') }] : []), ...(list.length ? commentsMessage(str(target, 400), list) : [])]
+    const shown = text && ask ? `已回答「${p.title}」的 ${p.questions.length} 題` : text
+    c.engine.send(content, [shown, list.length ? `送出 ${list.length} 則評語（${target}）` : ''].filter(Boolean).join('\n\n') + (list.length ? '\n' : '') + list.map((x, i) => `${i + 1}. ${x.page ? 'P' + x.page + ' ' : ''}${x.object}：${[x.kind, x.text].filter(Boolean).join('，')}`).join('\n'))
   },
   draft({ key, value }) {
     const c = need(); c.store.drafts ||= {}
@@ -227,6 +230,7 @@ const handlers = {
     } else {
       const label = { storyline: '故事線', template: '樣板頁', final: '完稿' }[target]
       if (!label) throw new Error('不能核准這個項目')
+      if (text) record(c, review, label)
       if (review) dropDraft(c, review.id)
       const file = c.store.pending?.pptx
       if (file && path.dirname(c.deck.inside(file)) === c.deck.inside('.')) c.engine.versions.keep(path.basename(file), `已同意${label}`)

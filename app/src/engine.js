@@ -11,7 +11,7 @@ import { Versions } from './versions.js'
 const GUIDE = `
 你在桌面應用「簡報審稿台」裡執行 deck-kit 簡報流程。使用者看到的是卡片與投影片畫面，不是終端機。以下規則優先於 deck-kit skill 裡的對應說明：
 
-- 需要使用者回答時，一律呼叫 mcp__deck__ask_questions，一次把這個階段的問題問完。不要把問題寫在一般回覆裡。每題附上素材依據（basis）與 2 到 4 個具體的建議答案；沒有合理選項的題目可以不附。
+- 需要使用者回答時，一律呼叫 mcp__deck__ask_questions，一次把這個階段的問題問完。不要把問題寫在一般回覆裡。使用者過去的回答都存在 .deck/qa.json，問之前先確認沒有問過。每題附上素材依據（basis）與 2 到 4 個具體的建議答案；沒有合理選項的題目可以不附。
 - 需要使用者審閱時，呼叫 mcp__deck__request_review。故事線寫完用 stage "storyline"；ghost deck 通過 check_ghostdeck.py 後用 "ghostdeck"；樣板頁用 "template"；完稿用 "final"。後兩者要給 pptx 的相對路徑。審閱時要使用者確認或選擇的事，逐題放進 questions 並附建議答案，不要寫在 note 裡；note 只放說明。
 - 呼叫這兩個工具後，立刻結束這一輪，不要再做其他事。使用者的答案或評語會以下一則訊息送來。
 - 使用者以畫面上的「核准」按鈕核准 ghost deck，不需要輸入 /approve-ghost，也不要請使用者輸入。核准後你會收到通知。
@@ -273,12 +273,12 @@ function describe(b, dir) {
 
 // ---- 把畫面上的操作轉成給 AI 的訊息 ----
 
+export const answerText = a => (Array.isArray(a) ? a.join('、') : String(a ?? '')).trim()
+
 export function answersMessage(pending, answers) {
-  const lines = pending.questions.map((q, n) => {
-    const a = answers[q.id], v = Array.isArray(a) ? a.join('、') : a
-    return `${n + 1}. [${q.id}] ${q.question}\n   答：${v || '（沒有回答，請標為待補）'}`
-  })
-  return `使用者已回答「${pending.title}」：\n\n${lines.join('\n')}`
+  const extra = answerText(answers[REPLY])
+  const lines = pending.questions.map((q, n) => `${n + 1}. [${q.id}] ${q.question}\n   答：${answerText(answers[q.id]) || '（沒有回答，請標為待補）'}`)
+  return `使用者已回答「${pending.title}」：\n\n${lines.join('\n')}` + (extra ? `\n補充說明：${extra}` : '')
 }
 
 /** AI 仍把問題寫在說明裡時，把有編號的問句抽成題目，讓使用者可以逐題回答。 */
@@ -288,10 +288,9 @@ export function noteQuestions(note) {
 
 /** 審閱時的逐題回答與補充說明。沒有填任何內容時回傳空字串。 */
 export function reviewReply(pending, answers = {}) {
-  const val = a => (Array.isArray(a) ? a.join('、') : String(a ?? '')).trim()
-  const qs = pending.questions || [], extra = val(answers[REPLY])
-  if (!extra && !qs.some(q => val(answers[q.id]))) return ''
-  return ['使用者對這次審閱的回答：', ...qs.map((q, n) => `${n + 1}. ${q.question}\n   答：${val(answers[q.id]) || '（沒有回答）'}`), ...(extra ? [`補充說明：${extra}`] : [])].join('\n')
+  const qs = pending.questions || [], extra = answerText(answers[REPLY])
+  if (!extra && !qs.some(q => answerText(answers[q.id]))) return ''
+  return ['使用者對這次審閱的回答：', ...qs.map((q, n) => `${n + 1}. ${q.question}\n   答：${answerText(answers[q.id]) || '（沒有回答）'}`), ...(extra ? [`補充說明：${extra}`] : [])].join('\n')
 }
 export const REPLY = '_reply' // 補充說明在答案裡的欄位名稱
 
