@@ -4,7 +4,7 @@ deck-kit 流程的獨立桌面應用。提問逐題回答，投影片可以圈�
 
 ## 在 Mac 上執行
 
-需要 Node.js 22 以上、Git、Python 3。
+需要 Node.js 22.12 以上、Git、Python 3。
 
 ```bash
 git clone -b app/desktop https://github.com/jeffj0712/deck-kit.git
@@ -13,7 +13,7 @@ npm install
 npm start
 ```
 
-已經有這個 repo 時，改用 `git fetch && git switch app/desktop`。
+第一次 `npm start` 會先下載 Electron，需要等一下。已經有這個 repo 時，改用 `git fetch && git switch app/desktop`。
 
 `npm run dist` 會在 `dist/` 產生可安裝的 dmg。目前沒有 Apple 開發者簽章，只適合在自己的電腦使用。
 
