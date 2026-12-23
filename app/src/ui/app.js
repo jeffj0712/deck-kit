@@ -540,7 +540,7 @@ function paintReview() {
     const s = sl[R.page]
     $('main').innerHTML = pick + `<div class="rev"><div class="side">${ver ? '' : filterBox(sl) + nextBtn(sl)}<div class="pages" data-target="${esc(shown())}">${sl.map((p, i) => { if (!ver && i !== R.page && !passes(p)) return ''; const n = ver ? 0 : cs().filter(c => c.page === p.page).length; return `<button data-page="${i}" aria-current="${i === R.page}" title="${esc(p.title)}"><b>P${p.page} ${p.tag}<em>${n ? n + ' 則' : ''}</em></b><span class="name">${esc((R.target === 'ghostdeck' ? md.plain(p.title) : p.title).slice(0, 40))}</span>${ver ? '' : (x => `<span class="dim">${x.seen ? '已看過' : x.changed ? '' : '未看'}${x.changed ? `<em>${x.seen ? '，' : '未看，'}${x.changed}</em>` : ''}</span>`)(seenState(p))}</button>` }).join('')}</div></div>
       <div class="grid">${stageHtml(s, d?.ratio, true, null, isDeck() && !ver && !S.deck.running && d.m !== nowKey())}
-      <p class="dim">${ver ? '這是舊版，只能查看。' : '點物件或拖曳圈選即可寫評語；'}上下鍵換頁。${s.note ? '備註：' + md.inline(s.note) : ''}</p>${s.marks?.some(m => m.kind === 'ref') && !TAGS.test(R.target) ? '<p class="dim">{ref:…} 是頁碼代碼，完稿後會自動換成實際頁碼，不用寫評語。</p>' : ''}${isDeck() && !ver && S.deck.running ? '<p class="warn">AI 執行中，可能會改到這份檔案。要在 PowerPoint 修改，請等這一輪結束。</p>' : ''}${d?.message ? `<p class="dim">${esc(d.message)}</p>` : ''}${notesHtml(s, !ver)}</div>${panel()}</div>`
+      <p class="dim">${ver ? '這是舊版，只能查看。' : '點物件或拖曳圈選即可寫評語；'}上下鍵換頁。${s.note ? '備註：' + md.inline(s.note) : ''}</p>${s.marks?.some(m => m.kind === 'ref') && !TAGS.test(R.target) ? '<p class="dim">{ref:…} 是頁碼代碼，完稿後會自動換成實際頁碼，不用寫評語。</p>' : ''}${isDeck() && !ver && S.deck.running ? '<p class="warn">AI 執行中，可能會改到這份檔案。要在 PowerPoint 修改，請等這一輪結束。</p>' : ''}${d?.message ? `<p class="dim">${esc(d.message)}</p>` : ''}${ver ? '' : fontNote(d?.fonts)}${notesHtml(s, !ver)}</div>${panel()}</div>`
     marks()
   }
   markHits()
@@ -666,6 +666,14 @@ const lineName = b => LINES[R.target] + '「' + b.textContent.trim().slice(0, 60
 function lineOf(c) {
   const l = [...document.querySelectorAll('[data-line]')], same = l.filter(b => lineName(b) === c.object).map(b => +b.dataset.line)
   return same.length ? same.reduce((a, b) => (Math.abs(b - c.line) < Math.abs(a - c.line) ? b : a)) : null
+}
+/** 預覽換了字型，或 pptx 沒有指定中文字型時的說明。 */
+function fontNote(f) {
+  if (!f || !isDeck()) return ''
+  const by = Object.entries(Object.groupBy(f.missing, x => x[1])).map(([to, l]) => `這台電腦的預覽程式找不到「${l.map(x => esc(x[0])).join('」、「')}」${to ? `，預覽以「${esc(to)}」代替` : '，預覽的字型會不同'}`)
+  const list = f.unset.slice(0, 8).map(n => 'P' + n).join('、') + (f.unset.length > 8 ? ` 等 ${f.unset.length} 頁` : '')
+  return (by.length ? `<p class="dim">${by.join('；')}。pptx 裡的字型沒有改變。</p>` : '')
+    + (list ? `<div class="warn split"><span>${list} 的中文沒有指定中文字型，在不同電腦開啟時可能變成不同字型。</span><button data-a="fixfont">請 AI 修正</button></div>` : '')
 }
 function marks() {
   const st = $('stage')
@@ -926,6 +934,10 @@ addEventListener('keydown', e => {
 const actions = {
   settings: () => go('settings'),
   pick: () => update('deckPick'),
+  fixfont() { // 寫成訊息，由使用者確認後送出
+    const t = `請替「${R.target}」的中文指定中文字型，用微軟正黑體，讓不同電腦開啟時字型一致。只改字型設定，不要改內容與版面。`
+    if (!(S.deck.drafts.msg || '').includes(t)) draft('msg', [S.deck.drafts.msg, t].filter(Boolean).join('\n')); go('chat'); $('msg')?.focus(); say('已寫好訊息，確認後按「送出」。')
+  },
   review: () => { move({ target: unsent()[0]?.target }); go('review') },
   pending: () => go(pendingView(S.deck.pending)),
   async files() { const n = await act('pickFiles')

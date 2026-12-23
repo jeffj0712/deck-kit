@@ -20,6 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import check_overflow  # noqa: E402
 import pptx_common as pc  # noqa: E402
+import preview_fonts  # noqa: E402
 from pptx import Presentation  # noqa: E402
 
 SOFFICE_PATHS = [
@@ -47,7 +48,11 @@ def to_pdf(pptx, outdir):
     if not exe:
         raise ToolMissing("找不到 LibreOffice，無法產生縮圖。請安裝 LibreOffice（https://www.libreoffice.org），"
                           "或用 PowerPoint 另存成圖片後人工檢視。")
-    with tempfile.TemporaryDirectory() as profile:
+    with tempfile.TemporaryDirectory() as profile, tempfile.TemporaryDirectory() as copy:
+        try:
+            pptx = preview_fonts.prepare(pptx, copy)
+        except Exception as e:  # 換不了字型名稱時照原檔轉
+            sys.stderr.write("無法處理預覽字型：{}\n".format(e))
         uri = "file://" + ("/" if os.name == "nt" else "") + profile.replace("\\", "/")
         r = subprocess.run(
             [exe, "-env:UserInstallation=" + uri, "--headless", "--convert-to", "pdf", "--outdir", outdir, pptx],
@@ -146,6 +151,13 @@ def main():
         print("縮圖 {} 頁：{}".format(len(images), os.path.join(outdir, "pNN.png")))
         for p in sheets:
             print("拼圖：" + p)
+    try:
+        fonts = preview_fonts.describe(preview_fonts.check(a.pptx))
+    except Exception as e:  # 只影響提示
+        fonts = ""
+        sys.stderr.write("無法檢查字型：{}\n".format(e))
+    if fonts:
+        print(fonts)
     print()
     sys.stdout.write(check_overflow.report(check_overflow.run(a.pptx))[0])
 

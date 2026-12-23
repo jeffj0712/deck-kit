@@ -338,6 +338,42 @@ class Overflow(Tmp):
         self.assertAlmostEqual(box[0] / 914400, 5, 3)
         self.assertAlmostEqual(box[1] / 914400, 4, 3)
 
+    def test_preview_fonts(self):
+        import preview_fonts as pf
+        from lxml import etree
+        from pptx import Presentation
+        from pptx.util import Inches
+
+        # 有安裝的排第一，中英文名稱都列；不換成別的風格
+        self.assertTrue(pf.chain("微軟正黑體", {"heiti tc", "songti tc"}).startswith("Heiti TC;黑體-繁;"))
+        self.assertTrue(pf.chain("PingFang TC", {"pingfang tc"}).startswith("PingFang TC;蘋方-繁;"))
+        self.assertTrue(pf.chain("新細明體", {"heiti tc", "songti tc"}).startswith("Songti TC;"))
+        self.assertTrue(pf.chain("標楷體", {"kaiti tc", "heiti tc"}).startswith("Kaiti TC;"))
+        self.assertTrue(pf.chain("某某黑體").startswith("某某黑體;Microsoft JhengHei;"))
+        x = '<a:latin typeface="Arial"/><a:ea typeface="+mn-ea"/><a:ea typeface=""/>'
+        self.assertEqual(pf.rewrite(x, False), x)
+        self.assertNotIn('typeface=""', pf.rewrite(x, True))
+
+        prs, p = Presentation(), os.path.join(self.d, "font.pptx")
+        for lat, ea, text in (("Arial", "微軟正黑體", "中文"), ("Microsoft JhengHei", None, "中文"), ("Arial", None, "English")):
+            s = prs.slides.add_slide(prs.slide_layouts[6])
+            r = s.shapes.add_textbox(0, 0, Inches(5), Inches(1)).text_frame.paragraphs[0].add_run()
+            r.text, r.font.name = text, lat
+            if ea:
+                etree.SubElement(r._r.rPr, "{http://schemas.openxmlformats.org/drawingml/2006/main}ea").set("typeface", ea)
+        prs.save(p)
+        with open(p, "rb") as f:
+            before = f.read()
+        got = pf.check(p, {"heiti tc"})
+        self.assertEqual(sorted(got["missing"]), [["Microsoft JhengHei", "Heiti TC"], ["微軟正黑體", "Heiti TC"]])
+        self.assertEqual(got["unset"], [2])
+        self.assertEqual(pf.check(p, {"microsoft jhenghei"})["missing"], [])
+        out = os.path.join(self.d, "copy")
+        os.makedirs(out)
+        self.assertEqual(len(Presentation(pf.prepare(p, out)).slides), 3)
+        with open(p, "rb") as f:
+            self.assertEqual(f.read(), before)
+
     def test_render_and_missing_tool(self):
         d = Deck()
         for i in range(7):

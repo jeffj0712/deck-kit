@@ -12,6 +12,7 @@ sys.path[:0] = [sys.argv[1], os.path.dirname(os.path.abspath(__file__))]
 import ghostdeck  # noqa: E402
 import pptx_common as pc  # noqa: E402
 import pptx_notes  # noqa: E402
+import preview_fonts  # noqa: E402
 import render_deck  # noqa: E402
 from pptx import Presentation  # noqa: E402
 from pptx.opc.oxml import serialize_part_xml  # noqa: E402
@@ -59,6 +60,12 @@ def signature(slide, own=None):
     return h.hexdigest()[:16]
 
 
+try:
+    fonts = preview_fonts.check(path)
+except Exception as e:  # 只影響提示
+    sys.stderr.write("無法檢查字型：{}\n".format(e))
+    fonts = {"missing": [], "unset": []}
+
 slides = []
 for i, s in enumerate(prs.slides, 1):
     shapes = []
@@ -87,4 +94,4 @@ for i, s in enumerate(prs.slides, 1):
     notes, remarks = "\n".join(p.text for p in pc.notes_paragraphs(s)).strip(), pptx_notes.comments(s)
     nsig = hashlib.sha256(json.dumps([notes, remarks], ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
     slides.append({"page": i, "texts": texts, "notes": notes, "remarks": remarks, "nsig": nsig, "sig": signature(s, own) if own else was, "was": was, "marks": marks, "hidden": pc.hidden(s), "image": images.get(i), "shapes": shapes})
-sys.stdout.buffer.write(json.dumps({"ratio": W / H, "slides": slides, "message": msg}, ensure_ascii=False).encode("utf-8"))
+sys.stdout.buffer.write(json.dumps({"ratio": W / H, "slides": slides, "message": msg, "fonts": fonts}, ensure_ascii=False).encode("utf-8"))
