@@ -1,6 +1,6 @@
-# deck-kit：簡報製作工作流程
+# PPTSD：簡報製作與審稿
 
-簡報製作流程，可以當成 Claude Code 的 plugin 使用，也有獨立的桌面應用。重點是一道 AI 無法自行跳過的關卡：ghost deck 沒有經過你親自核准，AI 就產生不出 pptx。
+PPTSD 是製作簡報的桌面應用。它使用的流程叫 deck-kit，也可以單獨裝成 Claude Code plugin，所以 plugin 名稱與指令仍是 `deck-kit`。重點是一道 AI 無法自行跳過的關卡：ghost deck 沒有經過你親自核准，AI 就產生不出 pptx。
 
 ```
 brief → 故事線 → ghost deck →【你親自核准】→ 樣板頁 → 量產 → 檢查 → 交付
@@ -24,7 +24,7 @@ brief → 故事線 → ghost deck →【你親自核准】→ 樣板頁 → 量
 需要：Claude Code（CLI 或 VS Code 擴充套件）、Python 3、`pip install python-pptx`。實際產生投影片仍由 pptx skill 負責，請一併安裝。
 
 **VS Code 擴充套件**：在 Claude Code 面板輸入 `/plugins`（有 s）開啟 Manage plugins。
-1. 到 **Marketplaces** 分頁，輸入 `jeffj0712/deck-kit` 加入。
+1. 到 **Marketplaces** 分頁，輸入 `jeffj0712/pptsd` 加入。
 2. 到 **Plugins** 分頁，找到 `deck-kit`，按 **Install**，範圍選 **Install for you**。
 
 VS Code 擴充套件不支援 `/plugin`（沒有 s），輸入後會出現「/plugin isn't available in this environment.」。
@@ -34,11 +34,11 @@ VS Code 擴充套件不支援 `/plugin`（沒有 s），輸入後會出現「/pl
 **終端機**（任何環境都可用）：
 
 ```
-claude plugin marketplace add jeffj0712/deck-kit
+claude plugin marketplace add jeffj0712/pptsd
 claude plugin install deck-kit@jeffj-deck-kit
 ```
 
-CLI 的互動對話裡，也可以輸入 `/plugin marketplace add jeffj0712/deck-kit` 和 `/plugin install deck-kit@jeffj-deck-kit`。在同一台電腦上，用以上任一方式安裝到使用者範圍，終端機和 VS Code 都會套用。安裝後請開新對話，或在已開的對話輸入 `/reload-plugins`。
+CLI 的互動對話裡，也可以輸入 `/plugin marketplace add jeffj0712/pptsd` 和 `/plugin install deck-kit@jeffj-deck-kit`。在同一台電腦上，用以上任一方式安裝到使用者範圍，終端機和 VS Code 都會套用。安裝後請開新對話，或在已開的對話輸入 `/reload-plugins`。
 
 這個 repo 是私有的，同事需要有讀取權限，且電腦上的 git 已登入 GitHub（例如裝好 `gh` 並執行過 `gh auth login`）。
 

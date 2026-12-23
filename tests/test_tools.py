@@ -145,7 +145,7 @@ class Compat(Tmp):
 class Release(Tmp):
     def setUp(self):
         super().setUp()
-        self.write("brief.md", "# Brief\n## 簡報不得出現的字詞\n- 客戶名：王道銀行、甲乙公司\n- 單號格式：re:INC-\\d{4,}\n\n"
+        self.write("brief.md", "# Brief\n## 簡報不得出現的字詞\n- 客戶名：甲乙銀行、甲乙公司\n- 單號格式：re:INC-\\d{4,}\n\n"
                                "## 發布版要移除的內部來源字樣\n- 徵審內網\n")
         self.write("ghostdeck.md", page(1, "三成案件卡在徵審") + page(
             2, "附錄明細", appx="是", extra="- 代號：detail",
@@ -207,7 +207,7 @@ class Release(Tmp):
         # brief 的設定不會進到輸出檔
         with zipfile.ZipFile(out) as z:
             blob = b"".join(z.read(n) for n in z.namelist()).decode("utf-8", "ignore")
-        for k in ("王道銀行", "INC-", "簡報不得出現"):
+        for k in ("甲乙銀行", "INC-", "簡報不得出現"):
             self.assertNotIn(k, blob)
 
     def test_confirm_code_changes_with_content(self):
@@ -230,11 +230,11 @@ class Release(Tmp):
 
     def test_forbidden_blocks_release(self):
         prs = Presentation(self.pptx)
-        prs.slides[1].notes_slide.notes_text_frame.text = "來自王道銀行"
+        prs.slides[1].notes_slide.notes_text_frame.text = "來自甲乙銀行"
         prs.save(self.pptx)
         r = self.fin("--edition", "發布版", "--ai-label", "移除")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("王道銀行", r.stdout)
+        self.assertIn("甲乙銀行", r.stdout)
 
     def test_run_formatting_survives(self):
         d = Deck()
@@ -251,15 +251,15 @@ class Release(Tmp):
 
 class Forbidden(Tmp):
     def test_hits_in_text_table_notes(self):
-        self.write("brief.md", "## 簡報不得出現的字詞\n\n> 說明\n\n- 客戶名：王道銀行\n- 單號格式：`re:INC-\\d{4,}`\n- 系統名：\n- re:[壞\n")
+        self.write("brief.md", "## 簡報不得出現的字詞\n\n> 說明\n\n- 客戶名：甲乙銀行\n- 單號格式：`re:INC-\\d{4,}`\n- 系統名：\n- re:[壞\n")
         d = Deck()
         s = d.slide("標題")
-        d.box(s, "前一句。這是王道銀行的案子。後一句。")
+        d.box(s, "前一句。這是甲乙銀行的案子。後一句。")
         s.shapes.add_table(1, 1, Inches(1), Inches(4), Inches(2), Inches(1)).table.cell(0, 0).text = "INC-12345"
         s.notes_slide.notes_text_frame.text = "單號 inc-99999"
         r = run("check_deck.py", d.save(self.d))
         self.assertEqual(r.returncode, 1)
-        self.assertIn("第1頁 投影片文字：「王道銀行」 ← 這是王道銀行的案子。", r.stdout)
+        self.assertIn("第1頁 投影片文字：「甲乙銀行」 ← 這是甲乙銀行的案子。", r.stdout)
         self.assertIn("第1頁 表格第 1 列第 1 欄：「INC-12345」", r.stdout)
         self.assertIn("第1頁 講者備註：「inc-99999」", r.stdout)
         self.assertIn("設定錯誤", r.stdout)

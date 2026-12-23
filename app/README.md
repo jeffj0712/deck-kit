@@ -9,15 +9,15 @@ deck-kit 流程的獨立桌面應用。提問逐題回答，投影片可以圈�
 需要 Node.js 22.12 以上、Git、Python 3。
 
 ```bash
-git clone https://github.com/jeffj0712/deck-kit.git
-cd deck-kit/app
+git clone https://github.com/jeffj0712/pptsd.git
+cd pptsd/app
 npm install
 npm start
 ```
 
 第一次 `npm start` 會先下載 Electron，需要等一下。已經有這個 repo 時，先執行 `git switch main && git pull`，再到 `app` 資料夾執行 `npm install` 與 `npm start`。
 
-更新到最新版：先關閉應用，在 `deck-kit/app` 執行：
+更新到最新版：先關閉應用，在 repo 資料夾裡的 `app` 執行（資料夾名稱是 `pptsd`，較早下載的可能是 `deck-kit`）：
 
 ```bash
 git pull
