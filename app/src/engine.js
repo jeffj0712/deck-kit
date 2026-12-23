@@ -24,6 +24,7 @@ const GUIDE = `
 - Word、Excel 與舊 pptx 素材，應用會轉成文字放在 .deck/素材文字/。請直接讀那裡的檔案，不要自行寫程式擷取。要看舊 pptx 的版面時，執行 render_deck.py，再讀它產生的縮圖。
 - 執行需要同意的指令時，description 用一句使用者看得懂的中文說明目的，例如「製作第 1 到 2 頁樣板頁」，不要寫程式術語。
 - 目前工作目錄就是簡報資料夾，所有檔案都放在這裡。產生 pptx 時，把程式存成這個資料夾裡的 .py 檔，用 python-pptx 製作後再執行。
+- 臨時程式、測試輸出與中間檔一律放在簡報資料夾裡的 .deck-tmp/（已經建好），例如 python3 .deck-tmp/dump.py。不要用 /tmp、$TMPDIR 或其他資料夾，也不要到上一層資料夾找檔案：碰到簡報資料夾以外的位置，每次都會跳出詢問打斷使用者。deck-kit 腳本自己產生的縮圖與匯出資料夾可以照常讀取。
 - 整份簡報只用一個 pptx 檔名：樣板頁、量產、依評語修改都寫進同一個檔，直接覆寫，不要加版本號、另存新檔或自行備份；應用每輪都會自動存版本，使用者可以還原。使用者同意完稿後，「_製作版」與「_AI初稿」由應用產生，不要執行 finalize_deck.py --edition 製作版，也不要自己另存；「_發布版」照流程輸出，重做時覆寫。
 - 使用者對「_製作版」寫評語或手動改過它時，先把這些修改帶回原本的工作檔，再改工作檔並重新送審，不要直接改製作版。
 - 訊息提到使用者手動改過 pptx 時，以目前的檔案為底修改，不要重新產生而蓋掉使用者的修改。
@@ -77,6 +78,15 @@ export function searchOutside(name, input, dir, allowed = []) {
   return ok(g.split(/[*?[{]/)[0] || '/') ? '' : g
 }
 
+/** AI 放臨時程式與中間檔的地方。不放在 .deck/：關卡不准 AI 寫入那裡。 */
+export const SCRATCH = '.deck-tmp'
+const SCRATCH_DAYS = 7
+/** 系統的暫存位置，例如 /tmp/a.py、$TMPDIR/x。deck-kit 自己的輸出不算。 */
+export function isSystemTemp(p, tmp = os.tmpdir()) {
+  if (/^\$\{?(TMPDIR|TMP|TEMP)\b/.test(p)) return true
+  return path.isAbsolute(p) && !/[\\/]deck-kit-(render|review)-\w+/.test(p) && [tmp, '/tmp', '/private/tmp', '/var/folders', '/private/var/folders'].some(r => within(p, r))
+}
+
 /** 縮圖與審稿匯出的暫存資料夾（render_deck.py、export_deck.py 建立）。先還原連結再比對，避免借連結讀到別處。 */
 export function isRenderOutput(p, tmp = os.tmpdir()) {
   const [dir, ...rest] = path.relative(real(tmp), real(p)).split(path.sep)
@@ -116,6 +126,7 @@ export class Engine extends EventEmitter {
     this.commands = new Set() // 執行中的指令
     this.asking = new Set() // 其中還在等使用者同意的
     this.readonly = new Set() // 其中只讀不寫的檢查
+    this.redirected = new Set() // 這一輪請 AI 改用臨時資料夾的動作
     this.edits = new Edits(deck, this.versions)
     this.reading = new Reading(deck, store)
     this.queue = []
@@ -247,6 +258,11 @@ export class Engine extends EventEmitter {
     const look = () => (shell ? scriptsIn(cmd, this.deck.dir, this.deck.pluginDir) : [])
     const scripts = look(), out = shell ? reaches(cmd, scripts, this.deck.dir, [this.deck.pluginDir, ...(this.toolDirs || [])]) : { paths: [], net: '' }
     if (shell && this.autoRun && !out.paths.length && !out.net) { this.mark(toolUseID, '自動允許'); return allow }
+    const away = far ? [far] : shell ? out.paths : p ? [path.resolve(this.deck.dir, p)] : []
+    if (!source && !out.net && away.length && away.every(x => isSystemTemp(x) && !within(x, this.deck.dir)) && this.redirect(`${name}:${shell ? cmd : p || far}`)) {
+      this.mark(toolUseID, `改用簡報資料夾內的 ${SCRATCH}，未執行`); if (shell) this.finished(toolUseID)
+      return { behavior: 'deny', message: `沒有執行：${away.join('、')} 在簡報資料夾以外。臨時程式與中間檔請放在 ${SCRATCH}/，需要的檔案在那裡重新產生，再執行一次。只有使用者指定要用這個位置的檔案時，才原樣再試一次，系統會詢問使用者。` }
+    }
     const id = randomUUID()
     return new Promise(resolve => {
       const done = (ok, all) => {
@@ -270,6 +286,18 @@ export class Engine extends EventEmitter {
       signal?.addEventListener('abort', () => done(false))
       this.emit('change')
     })
+  }
+
+  /** AI 用到系統暫存位置時先請它換地方，不打斷使用者。同一個動作再試一次，或這一輪已經請過 4 次，就照常詢問。 */
+  redirect(key) {
+    if (this.redirected.has(key) || this.redirected.size >= 4) return false
+    this.redirected.add(key); return true
+  }
+  /** 建立臨時資料夾，並清掉放了 7 天以上的檔案。 */
+  scratch() {
+    fs.mkdirSync(path.join(this.deck.dir, SCRATCH), { recursive: true })
+    const box = this.deck.inside(SCRATCH), old = Date.now() - SCRATCH_DAYS * 864e5
+    for (const n of fs.readdirSync(box)) if (fs.lstatSync(path.join(box, n)).mtimeMs < old) fs.rmSync(path.join(box, n), { recursive: true, force: true })
   }
 
   permit(id, ok, all) { this.permissions.get(id)?.done(ok, all) }
@@ -361,6 +389,8 @@ export class Engine extends EventEmitter {
     content = this.keepEdits(content)
     try { this.sources.begin(this.legacySources()) } catch (e) { this.log('error', '無法備份素材：' + e.message) }
     if (this.store.pending) content = addText(content, `（畫面上的「${this.store.pending.title || '審閱'}」還在等使用者處理，這則訊息不是它的回答。內容不需要更動時，不必重新提問或送審。）`)
+    try { this.scratch() } catch (e) { this.log('error', '無法準備臨時資料夾：' + e.message) }
+    this.redirected.clear()
     this.base = null; this.commands.clear(); this.asking.clear(); this.readonly.clear(); this.background = false
     try { this.edits.begin(); this.scan() } catch (e) { this.log('error', '無法留意 pptx 的變動：' + e.message) }
     const eye = setInterval(() => this.scan(), 250)

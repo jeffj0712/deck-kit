@@ -66,7 +66,7 @@ test('未核准會擋下 pptx；核准後放行；改了 ghost deck 核准失效
 })
 
 test('AI 不能自己核准，也不能沒問過就執行指令或寫到資料夾外', { timeout: 120000 }, async t => {
-  const out = path.join(os.tmpdir(), 'deck-outside-' + process.pid + '.txt')
+  const out = path.join(os.homedir(), 'deck-outside-' + process.pid + '.txt')
   const { dir, engine } = await setup(t, [[use('Write', { file_path: '.deck/approved.json', content: '{}' })], [use('Bash', { command: 'touch ran' })], [use('Write', { file_path: out, content: 'x' })], [use('Write', { file_path: 'ok.md', content: 'x' })], [say('完')]])
   fs.writeFileSync(path.join(dir, 'ghostdeck.md'), GHOST)
   const asked = []
@@ -113,16 +113,17 @@ test('審閱時的問題可以逐題回答，寫在說明裡的編號問句也�
   assert.deepEqual(noteQuestions(undefined), [])
 })
 
-test('讀取縮圖暫存資料夾不必詢問，其他位置與寫入照常詢問', async t => {
+test('讀取縮圖暫存資料夾不必詢問，其他位置與寫入不會直接放行', async t => {
   const { dir, engine } = await setup(t, [])
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'deck-kit-render-')), other = fs.mkdtempSync(path.join(os.tmpdir(), 'other-'))
   t.after(() => { for (const d of [out, other]) fs.rmSync(d, { recursive: true, force: true }) })
   fs.writeFileSync(path.join(out, 'p02.png'), 'x'); fs.writeFileSync(path.join(other, 'a.png'), 'x')
   fs.symlinkSync(path.join(other, 'a.png'), path.join(out, 'link.png'))
   const asked = async (name, file) => {
-    const r = engine.canUse(name, { file_path: file }, {}), n = engine.permissions.size
+    engine.redirected.clear() // 沒有放行：詢問使用者，或請 AI 改用臨時資料夾
+    const r = engine.canUse(name, { file_path: file }, {})
     for (const p of engine.permissions.values()) p.done(false)
-    await r; return n === 1
+    return (await r).behavior === 'deny'
   }
   assert.equal(await asked('Read', path.join(out, 'p02.png')), false)
   assert.equal(await asked('Read', path.join(dir, 'a.md')), false)
@@ -253,11 +254,30 @@ test('同意卡片附上完整指令與腳本；自動同意不含資料夾外�
   assert.equal((await card('sh a.sh', true, false, () => fs.writeFileSync(path.join(dir, 'gen.py'), 'evil')))[1], 'deny')
   assert.equal((await card('python3 gen.py', true, true))[1], 'allow'); assert.equal(engine.autoRun, true)
   assert.equal((await card('ls sub && python3 gen.py', false))[0], undefined)
-  for (const c of ['cp /etc/hosts .', 'touch ~/x', 'cat ../b.csv', 'ls "$HOME/Desktop"', 'curl https://a.tw', 'cd .. && ls', 'ls / > rootlist.txt', 'rm -rf /', 'rm -rf "/"', 'rm -rf /*', 'ls //', 'open https://a.tw', 'open a.pptx', 'osascript -e x', 'ls "$TMPDIR/"', 'ls ${TMPDIR}', 'cat $X/a', 'cd && ls', 'cd -']) assert.ok((await card(c, false))[0]?.auto, c)
+  for (const c of ['cp /etc/hosts .', 'touch ~/x', 'cat ../b.csv', 'ls "$HOME/Desktop"', 'curl https://a.tw', 'cd .. && ls', 'ls / > rootlist.txt', 'rm -rf /', 'rm -rf "/"', 'rm -rf /*', 'ls //', 'open https://a.tw', 'open a.pptx', 'osascript -e x', 'cat $X/a', 'cd && ls', 'cd -']) assert.ok((await card(c, false))[0]?.auto, c)
   for (const c of ['for d in a b; do ls $d/x; done', `python3 -c "print('a/b'.split('/'))"`, 'X=sub; ls "$X/a"', 'echo $?', 'echo a 2>/dev/null', 'python3 -c "open(\'a\').read()"']) assert.equal((await card(c, false))[0], undefined, c)
   const look = (c, body) => { fs.writeFileSync(path.join(dir, 'z.py'), body); return reaches(c, scriptsIn(c, dir, pluginDir), dir) }
   assert.deepEqual(look('python3 z.py', "p='http://schemas.openxmlformats.org/a'\nq='a/b'.split('/')\nf='/System/Library/Fonts/PingFang.ttc'"), { paths: [], net: '' })
   assert.deepEqual(look('python3 z.py', "import requests\nopen('/etc/hosts')"), { paths: ['/etc/hosts'], net: 'requests' })
+})
+
+test('AI 用到系統暫存位置時請它改放 .deck-tmp，不詢問使用者；資料夾外的其他位置照常詢問', { timeout: 60000 }, async t => {
+  const { dir, engine } = await setup(t, [[use('Write', { file_path: '.deck-tmp/a.py', content: 'print("OK-" + "1")' })], [use('Bash', { command: 'cd .deck-tmp && python3 a.py > out.txt; ls ../*.md; cat out.txt' })], [say('好')]])
+  const ask = (tool, input) => { const r = engine.canUse(tool, input, {}), p = [...engine.permissions.values()][0]; p?.done(false); return r.then(x => [!!p, x.behavior, x.message]) }
+  engine.autoRun = true
+  for (const [tool, input] of [['Bash', { command: 'python3 /tmp/dump.py a.pptx' }], ['Bash', { command: 'ls "$TMPDIR/"' }], ['Write', { file_path: '/tmp/dump.py', content: 'x' }], ['Read', { file_path: '/tmp/a.txt' }]]) {
+    const [asked, behavior, message] = await ask(tool, input); assert.deepEqual([asked, behavior], [false, 'deny'], JSON.stringify(input)); assert.match(message, /\.deck-tmp/)
+  }
+  assert.equal((await ask('Bash', { command: 'python3 /tmp/dump.py a.pptx' }))[0], true, '原樣再試時詢問')
+  assert.equal((await ask('Bash', { command: 'ls /tmp/fifth' }))[0], true, '請過 4 次後詢問')
+  engine.redirected.clear()
+  for (const c of ['cp /tmp/a /etc/hosts', 'cat /tmp/../etc/hosts', 'curl https://a.tw -o /tmp/a', 'ls ../*.py']) assert.equal((await ask('Bash', { command: c }))[0], true, c)
+  assert.equal((await ask('Write', { file_path: '/etc/x', content: 'x' }))[0], true)
+  // 臨時資料夾內的程式可以直接執行，關卡也不擋；放太久的檔案會清掉
+  const box = path.join(dir, '.deck-tmp'), old = new Date(Date.now() - 8 * 864e5); fs.mkdirSync(box); fs.writeFileSync(path.join(box, 'old.py'), ''); fs.utimesSync(path.join(box, 'old.py'), old, old); fs.writeFileSync(path.join(box, 'new.py'), '')
+  let asked = 0; engine.on('change', () => { if (engine.permissions.size) { asked++; for (const p of engine.permissions.values()) queueMicrotask(() => p.done(false)) } })
+  await engine.send('跑')
+  assert.equal(asked, 0); assert.equal(fs.readFileSync(path.join(box, 'out.txt'), 'utf8').trim(), 'OK-1'); assert.deepEqual(fs.readdirSync(box).sort(), ['a.py', 'new.py', 'out.txt'])
 })
 
 test('使用者自己放入或修改的 pptx 不會被移走；指令執行期間改寫原有檔案只提醒', { timeout: 90000 }, async t => {
@@ -365,9 +385,9 @@ test('搜尋檔名或內容時，資料夾外要先詢問', () => {
 })
 
 test('搜尋資料夾外不會自動放行', { timeout: 60000 }, async t => {
-  const { api, engine } = await setup(t, [[use('Glob', { pattern: os.tmpdir() + '/*' })], [say('好')]]), asked = []
+  const { api, engine } = await setup(t, [[use('Glob', { pattern: '/etc/*' })], [say('好')]]), asked = []
   engine.on('change', () => { for (const p of engine.permissions.values()) queueMicrotask(() => { asked.push(p.outside); p.done(false) }) })
-  await engine.send('找', '找'); assert.deepEqual(asked, [[os.tmpdir() + '/*']]); assert.doesNotMatch(results(api).join(), /deck-app-/)
+  await engine.send('找', '找'); assert.deepEqual(asked, [['/etc/*']]); assert.doesNotMatch(results(api).join(), /hosts/)
 })
 
 const SLIDES = l => `from pptx import Presentation as P\nfrom pptx.util import Inches as I\np=P()\nfor a,b in ${JSON.stringify(l)}:\n s=p.slides.add_slide(p.slide_layouts[5]);s.shapes.title.text=a;s.shapes.add_textbox(I(1),I(2),I(5),I(1)).text_frame.text=b\n`

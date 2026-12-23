@@ -149,8 +149,8 @@ function drawPermit() {
     ${p.source ? '<p class="err">允許後 AI 會改寫這個檔案，備份可以還原。</p>' : ''}${p.outside.length ? `<p class="err">看起來會碰到簡報資料夾以外的位置：${p.outside.map(esc).join('、')}</p>` : ''}${p.net ? `<p class="err">看起來會連到網路（${esc(p.net)}）。</p>` : ''}${p.auto ? '<p class="dim">自動允許不包含這類動作，所以仍要問你。</p>' : ''}
     ${p.shell && !risky ? '<p class="dim">初步檢查沒有發現資料夾以外的位置或網路連線，但可能有遺漏。</p>' : ''}
     <details id="code" ${risky ? 'open' : ''}><summary>${p.shell ? `查看指令${p.scripts.length ? `與 ${p.scripts.length} 份腳本` : ''}` : '查看內容'}</summary><div class="scroll"><pre>${esc(p.detail)}</pre>${p.scripts.map(s => `<p class="dim">會執行的腳本：${esc(s.path)}（${s.text.split('\n').length} 行）</p>${s.cut ? '<p class="err">檔案太長，以下只有前面一部分。</p>' : ''}<pre>${esc(s.text)}</pre>`).join('')}</div></details>
-    <p class="dim">${p.shell ? '指令會以你的帳號權限執行。' : ''}不允許就不會執行；流程若因此停下，可以按「繼續」請 AI 換一種做法。${p.shell && !p.auto ? '<br>「不再詢問」只到關閉這份簡報為止，可隨時在上方改回；看起來會碰到資料夾外或網路的指令仍會問你。' : ''}</p>
-    <div class="row"><button class="go" data-ok="1">允許</button>${p.shell && !p.auto ? '<button data-ok="2">允許，之後不再詢問</button>' : ''}<button data-ok="0">不允許</button></div>`
+    <p class="dim">${p.shell ? '指令會以你的帳號權限執行。' : ''}不允許就不會執行；流程若因此停下，可以按「繼續」請 AI 換一種做法。${p.shell && !p.auto ? '<br>選「不再詢問」後，只有看起來會碰到資料夾外或網路的指令才會問你；到關閉這份簡報為止，可隨時在上方改回。' : ''}</p>
+    <div class="row"><button class="go" data-ok="1">允許</button>${p.shell && !p.auto ? '<button data-ok="2">允許，之後資料夾內的指令不再詢問</button>' : ''}<button data-ok="0">不允許</button></div>`
   if (!typing()) $('permit').focus({ preventScroll: true }) // 焦點放在卡片本身，不放在「允許」，避免誤按
 }
 $('permit').onclick = e => { const v = e.target.dataset.ok; if (v) act('permit', { id: $('permit').dataset.id, ok: v !== '0', all: v === '2' }) }
