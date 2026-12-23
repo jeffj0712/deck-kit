@@ -21,3 +21,11 @@ test('標題重複時不會亂配；舊版只有指紋時用頁碼對', () => {
   const r = pages.pair([{ sig: 'a', page: 1 }, { sig: 'b', page: 2 }], deck([['一', '甲', 'a'], ['二', '乙', 'c']]))
   assert.deepEqual([...r.of], [0, 1])
 })
+
+test('題目和哪幾頁有關：看 AI 標的頁碼與題目裡的頁碼', () => {
+  const f = (question, page) => [...pages.asked({ question, page, basis: '出處是 P25' })]
+  assert.deepEqual(f('P6 要補「BIAN 組織歷史背景」，內容怎麼寫？'), [6])
+  assert.deepEqual(f('第 3 頁與 P 12 的數字要一致嗎？'), [3, 12])
+  assert.deepEqual(f('費用要在會前補上嗎？', 5), [5]); assert.deepEqual(f('P5 和 P7 要合併嗎？', 7), [7, 5])
+  assert.deepEqual(f('要納入 P2P 業務、MVP3 與 P1.5 版嗎？共 6 頁夠嗎？'), [])
+})

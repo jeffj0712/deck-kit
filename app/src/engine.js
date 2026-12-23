@@ -39,6 +39,7 @@ const QUESTIONS = z.array(z.object({
   multi: z.boolean().optional().describe('可以複選'),
   required: z.boolean().optional(),
   current: z.string().optional().describe('建議答案中，和目前檔案內容相同的那一個，文字要和 options 裡的完全一樣。使用者選它代表不用修改'),
+  page: z.number().int().positive().optional().describe('這一題主要和哪一頁有關時，填現在的頁碼。使用者點到這一題時，畫面會跳到那一頁。和整份簡報有關時不填'),
 }))
 
 const RESULTS = z.array(z.object({

@@ -86,6 +86,7 @@ const held = () => down || !!st || !!document.querySelector('.menu[open]')
 const catchUp = () => { if (S?.deck && view === 'review' && $('main').dataset.view === view && !held() && !inField() && painted !== paintKey()) drawReview() }
 addEventListener('pointerdown', () => { down = true }, true)
 for (const t of ['pointerup', 'pointercancel']) addEventListener(t, () => { down = false; setTimeout(catchUp) }, true)
+$('main').addEventListener('focusin', e => { const q = !down && e.target.closest('[data-q]'); if (q && ans.p) enterQ(q) }) // 用 Tab 移到題目時
 $('main').addEventListener('focusout', () => setTimeout(catchUp))
 const paintKey = () => { const d = S.deck; return JSON.stringify([d.files, d.versions, d.lost, d.fileError, d.pending?.id, d.running, d.status, d.final]) }
 
@@ -271,9 +272,34 @@ function val(q) {
   return { p: l.filter(x => opts.includes(x)), t: l.filter(x => !opts.includes(x)).join('、') }
 }
 const hasAns = q => { const v = val(q); return v.p.length > 0 || !!v.t.trim() }
+/** 題目裡的頁碼指的是哪一份：正在審的那一份；提問時是目前的 pptx，還沒有 pptx 時是 ghost deck。 */
+function askedDoc() {
+  const p = S.deck.pending; if (!p) return null
+  if (p.type === 'review') return p.pptx || (p.stage === 'ghostdeck' ? p.stage : null)
+  return (R.target && isDeck() && !TAGS.test(R.target) ? R.target : S.deck.final || S.deck.files?.pptx?.find(x => !TAGS.test(x.path))?.path) || (S.deck.files?.pages?.length ? 'ghostdeck' : null)
+}
+/** 跳到題目說的那一頁。重畫後，游標和這一題在畫面上的位置都不變。 */
+function toAsked(i, page) {
+  const t = askedDoc(); if (!t) return
+  const card = () => document.querySelector(`[data-q="${i}"]`), top = card().getBoundingClientRect().top, a = document.activeElement, inCard = card().contains(a)
+  const key = !inCard ? null : a.tagName === 'TEXTAREA' ? 'textarea' : a.dataset.v !== undefined ? `[data-v="${CSS.escape(a.dataset.v)}"]` : a.dataset.askpage ? `[data-askpage="${a.dataset.askpage}"]` : null, at = key === 'textarea' ? [a.selectionStart, a.selectionEnd] : null
+  const sl = t === R.target && !viewing() ? slides() : t === 'ghostdeck' ? S.deck.files.pages : R.data[t]?.slides || [], k = sl.length ? sl.findIndex(s => s.page === page) : page - 1
+  if (k < 0) { say(`目前沒有 P${page}`); return }
+  if (t === R.target && k === R.page && !R.over && !R.cmp && !viewing()) return
+  move({ target: t, page: k, over: false }); R.cmp = 0; drawReview()
+  const c = card(); if (!c) return
+  $('pscroll').scrollTop += c.getBoundingClientRect().top - top
+  const e = key && c.querySelector(key); if (e) { e.focus({ preventScroll: true }); if (at) e.setSelectionRange(...at) }
+}
+let askAt = '' // 目前在答的那一題。同一題裡繼續選或打字時不再跳頁
+function enterQ(card, again) {
+  const i = +card.dataset.q, id = ans.id + ':' + i; if (askAt === id && !again) return
+  askAt = id; const l = pages.asked(ans.p.questions[i]); if (l.length) toAsked(i, l[0])
+}
 function questionCard(q, i, skip) {
   const v = val(q), opts = [...(q.options || []), ...(skip ? ['待補'] : [])]
-  return `<div class="sec grid" data-q="${i}"><div class="split"><h3 id="q${i}">${md.inline(q.question)}</h3><span class="tag"></span></div>${q.basis ? `<div class="dim md">${md.block(q.basis)}</div>` : ''}
+  const go = askedDoc() ? pages.asked(q) : []
+  return `<div class="sec grid ${go.length ? 'jump' : ''}" data-q="${i}"><div class="split"><h3 id="q${i}">${md.inline(q.question)}</h3><span class="tag"></span></div>${go.length ? `<div class="row at"><span class="dim">相關頁面</span>${go.map(n => `<button class="link" data-askpage="${n}">P${n}</button>`).join('')}</div>` : ''}${q.basis ? `<div class="dim md">${md.block(q.basis)}</div>` : ''}
     ${opts.length ? `<div class="row" role="group" aria-labelledby="q${i}">${opts.map(o => `<button data-v="${esc(o)}">${o === '待補' ? '先標待補' : md.inline(o, { links: false }) + (o === q.current ? '<span class="now">目前內容</span>' : '')}</button>`).join('')}</div>` : ''}<textarea rows="1" aria-label="自己寫：${esc(q.question)}" placeholder="${q.options?.length ? (q.multi ? '可複選。' : '') + '補充說明，或自己寫答案' : '寫下你的回答'}">${esc(v.t)}</textarea></div>`
 }
 function markQ() {
@@ -812,8 +838,11 @@ addEventListener('keydown', e => { const m = e.key === 'Escape' && document.quer
 
 // ---- 主畫面的點擊 ----
 $('main').onclick = async e => {
-  const b = e.target.closest('button'); if (!b) return
+  const b = e.target.closest('button'), q = e.target.closest('[data-q]')
+  if (q && !b) { if (!String(getSelection())) enterQ(q, e.target.tagName !== 'TEXTAREA'); return } // 選取文字時不跳頁
+  if (!b) return
   const d = b.dataset
+  if (d.askpage) { askAt = ans.id + ':' + q.dataset.q; toAsked(+q.dataset.q, +d.askpage); return }
   if (b.closest('.pages') && d.page) { move({ target: R.target, ver: R.ver, page: +d.page }); drawReview() }
   else if (d.open) openDeck(d.open)
   else if (d.relocate) relocate(d.relocate)
@@ -823,7 +852,7 @@ $('main').onclick = async e => {
     if (how) update('deckForget', { dir: d.forget, wipe: how === 'wipe' })
   }
   else if (d.mode) { form.mode = d.mode; drawSettings() }
-  else if (d.v !== undefined) setAnswer(b.closest('[data-q]'), d.v)
+  else if (d.v !== undefined) { setAnswer(q, d.v); enterQ(q) }
   else if (d.target) { move({ target: d.target }); drawReview() }
   else if (d.line) begin({ line: +d.line, object: lineName(b) })
   else if (d.el) { if (moved) return; const s = slides()[R.page], x = s.shapes[d.el]; begin({ page: s.page, region: x.box, obj: 1, object: label(x), objectId: x.id }) }

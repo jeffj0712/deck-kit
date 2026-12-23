@@ -20,6 +20,7 @@ button:hover:not(:disabled){background:var(--hover)}
 button.go{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:600}
 button.go:hover:not(:disabled){background:var(--accent-h);border-color:var(--accent-h)}
 button:disabled{background:var(--soft);border-color:var(--line);color:var(--dim);font-weight:400;cursor:not-allowed}
+[data-v],#done button,dialog button{white-space:normal;overflow-wrap:anywhere;max-width:100%}[data-v]{text-align:start}
 button.link{border:0;background:none;color:var(--accent);padding:4px}
 button.link:hover:not(:disabled){background:none;text-decoration:underline}
 button.link:disabled{color:var(--dim)}
@@ -132,6 +133,7 @@ button[aria-pressed=true] code,.stage code{background:none;padding:0}.dom{color:
 /* 面板裡的每一段用細線分開，不再各自加框 */
 .sec{padding:12px 0;border-bottom:1px solid var(--line)}.panel .scroll>:last-child,.asks>:last-child{border-bottom:0}
 .sec>.link{padding-inline:0}.asks{border-bottom:1px solid var(--line)}.asks>.split{padding-top:12px}.asks textarea{min-height:34px}
+.at{gap:4px;margin-top:-8px}.at .link{min-height:0;padding:0 4px;font-size:13px}.jump{cursor:pointer}
 #note summary,#last summary{font-weight:600}#note[open] summary{margin-bottom:4px}
 .busy{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;align-items:center}.busy .dim{grid-column:2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.busy .link{grid-column:2;justify-self:start;padding:0;min-height:0}.busy.said{grid-template-columns:1fr}.busy.said>*{grid-column:1}.busy.said .dim{white-space:normal}
 

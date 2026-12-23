@@ -23,5 +23,10 @@ const pages = (() => {
     for (const i of [...left]) if (old[i].title === undefined && of[i] === -1) take(i, i) // 舊版只記了指紋，用頁碼對
     return { of, gone: [...left], moved: movedIn(of) }
   }
-  return { note, pair }
+  /** 題目和哪幾頁有關：AI 標的頁碼優先，再加上題目裡寫到的「P6」「第 6 頁」。依據裡的頁碼常是出處，不算。 */
+  function asked(q) {
+    const l = [q.page, ...[...String(q.question || '').matchAll(/(?<![A-Za-z0-9])P\s?(\d{1,3})(?![\dA-Za-z%]|\.\d)|第\s*(\d{1,3})\s*頁/g)].map(m => +(m[1] || m[2]))]
+    return [...new Set(l.filter(n => Number.isInteger(n) && n > 0))].slice(0, 6)
+  }
+  return { note, pair, asked }
 })()
