@@ -1,0 +1,14 @@
+name: 功能建議 / Feature request
+description: 想要新增或改進的功能 / Something to add or improve
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你在做什麼時遇到不便 / What were you trying to do
+      description: 請描述情境，不要貼上機密內容。 / Describe the situation. Please leave out confidential content.
+    validations: { required: true }
+  - type: textarea
+    id: idea
+    attributes:
+      label: 希望怎麼運作 / How should it work

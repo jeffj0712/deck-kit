@@ -1,0 +1,8 @@
+PPTSD
+Copyright 2026 jeffj0712
+
+This license covers the source code in this repository only. The desktop app
+depends on third-party packages that keep their own licenses. In particular,
+@anthropic-ai/claude-agent-sdk, which includes the Claude Code binary, is
+proprietary software of Anthropic PBC and is subject to Anthropic's terms:
+https://code.claude.com/docs/en/legal-and-compliance

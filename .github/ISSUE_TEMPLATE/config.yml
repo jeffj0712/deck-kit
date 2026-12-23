@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 安全漏洞 / Security vulnerability
+    url: https://github.com/jeffj0712/pptsd/security/advisories/new
+    about: 請私下回報，不要開公開的 issue。 / Please report privately, not in a public issue.

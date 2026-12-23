@@ -1,0 +1,38 @@
+name: 回報問題 / Bug report
+description: 某個功能沒有正常運作 / Something doesn't work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **請不要貼上 API key、公司內部網址或機密簡報內容。** 截圖前請先遮住。
+        **Please don't include API keys, internal URLs or confidential slides.** Hide them in screenshots.
+  - type: dropdown
+    id: part
+    attributes:
+      label: 哪一個部分 / Which part
+      options: [桌面應用 PPTSD / Desktop app, Claude Code plugin deck-kit]
+    validations: { required: true }
+  - type: textarea
+    id: what
+    attributes:
+      label: 發生了什麼事 / What happened
+      description: 原本預期的結果，以及實際看到的結果。 / What you expected, and what you saw.
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: 重現步驟 / Steps to reproduce
+      placeholder: "1. \n2. \n3. "
+    validations: { required: true }
+  - type: input
+    id: env
+    attributes:
+      label: 電腦與版本 / Computer and version
+      placeholder: macOS 26, Apple silicon, git commit 1a2b3c4
+    validations: { required: true }
+  - type: dropdown
+    id: conn
+    attributes:
+      label: 連線方式 / Connection
+      options: [Claude API key, 公司提供的服務 / Company service, 不適用 / Not applicable]
