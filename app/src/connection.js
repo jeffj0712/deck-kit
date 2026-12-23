@@ -97,7 +97,8 @@ export const WRAPPER = '#!/bin/sh\nunset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN\
 
 /** 組出 AI 引擎的環境變數。先清掉系統上既有的 Claude 設定，確保只用使用者在這裡填的金鑰。 */
 export function buildEnv(conn, { base = process.env, configDir, extraPath = [], wrapper } = {}) {
-  const env = {}
+  // 每個指令都從簡報資料夾開始，同意卡片的判斷才會和實際位置一致
+  const env = { CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: '1' }
   for (const [k, v] of Object.entries(base)) {
     if (/^(ANTHROPIC_|CLAUDE|AWS_BEARER_TOKEN_BEDROCK$|ELECTRON_|NODE_OPTIONS$)/i.test(k)) continue
     env[k] = v

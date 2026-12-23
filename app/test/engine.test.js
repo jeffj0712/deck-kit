@@ -462,3 +462,11 @@ test('開始前的評語和任務一起送出，流程照常載入，截圖也�
   const m = JSON.stringify(api.reqs.filter(r => (r.body.tools || []).length > 3)[0].body.messages)
   assert.match(m, /使用者的任務說明/); assert.match(m, /這頁不要/); assert.match(m, /"type":"image"/)
 })
+
+test('每個指令都從簡報資料夾開始，不沿用上一個指令 cd 過的位置', { timeout: 60000 }, async t => {
+  const { dir, engine } = await setup(t, [[use('Bash', { command: 'cd sub && pwd' })], [use('Bash', { command: 'touch here' })], [say('好')]])
+  fs.mkdirSync(path.join(dir, 'sub'))
+  engine.on('change', () => { for (const p of [...engine.permissions.values()]) p.done(true) })
+  await engine.send('開始')
+  assert.ok(fs.existsSync(path.join(dir, 'here'))); assert.ok(!fs.existsSync(path.join(dir, 'sub/here')))
+})

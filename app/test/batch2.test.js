@@ -135,3 +135,21 @@ test('簡報資料夾含空格、中文或括號時，不誤報成資料夾外�
     if (name.includes(' ')) assert.ok(look(`cat ${dir}/a.md`).length) // 沒有引號時，shell 會在空格切開
   }
 })
+
+test('先 cd 到子資料夾再用 ../ 讀簡報資料夾內的檔案，不誤報；真的跑到外面仍會提示', t => {
+  const dir = path.join(folder(t), 'ptt tutorial'), plugin = path.join(folder(t), 'deck-kit')
+  for (const d of ['deck_bian_intro/a', '.deck/versions']) fs.mkdirSync(path.join(dir, d), { recursive: true })
+  fs.mkdirSync(plugin, { recursive: true }); fs.symlinkSync(path.dirname(dir), path.join(dir, 'link'))
+  const put = (n, s) => fs.writeFileSync(path.join(dir, n), s)
+  put('.deck/app.json', '{"id":"x"}'); put('a.sh', 'cat ../.deck/app.json'); put('up.py', "open('../.deck/app.json')"); put('file.py', "open(os.path.join(os.path.dirname(__file__), '../x'))"); put('go.sh', 'cd ..\ncat ../x')
+  const scripts = c => scriptsIn(c, dir, plugin).map(s => s.path), look = c => reaches(c, scriptsIn(c, dir, plugin), dir, [plugin]).paths
+  const jeff = 'cd deck_bian_intro; cat brief.md; echo ======; head -c 3000 storyline.md; echo ======; head -c 1500 ghostdeck.md; ls -la . ../.deck/versions | head -30; ls ../.deck/*.json; cat ../.deck/app.json | head -30'
+  assert.deepEqual(look(jeff), []); assert.deepEqual(scripts(jeff), [])
+  for (const c of ['cd deck_bian_intro && cat ../.deck/app.json', 'cd deck_bian_intro/a && cat ../../a.sh && cd .. && cat ../a.sh', `cd "${dir}/deck_bian_intro" && cat ../a.sh`, `cd deck_bian_intro; cd "${dir}"; ls`, '(cd deck_bian_intro && cat ../a.sh); ls', 'mkdir -p new && cd new && cat ../a.sh', 'cd deck_bian_intro 2>/dev/null; cat ../a.sh',
+    'cd deck_bian_intro\nfor f in ../a.sh; do cat $f; done', "cd deck_bian_intro && python3 - <<'EOF'\nprint('don')\nEOF\ncat ../a.sh", 'cd deck_bian_intro && sh ../a.sh', 'cd deck_bian_intro && python3 ../up.py']) assert.deepEqual(look(c), [], c)
+  for (const c of ['cat ../x', 'cd deck_bian_intro; cat ../../x', '(cd deck_bian_intro); cat ../x', 'cd deck_bian_intro | cat ../x', 'cd deck_bian_intro & cat ../x', 'cd nope; cat ../x', 'cd nope || cat ../x', 'test -f z && cd deck_bian_intro; cat ../x', 'if false; then cd deck_bian_intro; fi; cat ../x', 'f() { cd deck_bian_intro; }; cat ../x', 'cd $D; cat ../x',
+    `cd deck_bian_intro; cd "${dir}"; cat ../x`, `cd deck_bian_intro; cat "${dir}/../x"`, "cd deck_bian_intro; bash -c 'cd ..; cat ../x'", "cd deck_bian_intro; sh <<EOF\ncd ..\ncat ../x\nEOF", 'cd link; ls', 'cd deck_bian_intro; cd ../..; ls', 'sh a.sh', 'python3 up.py', 'cd deck_bian_intro && python3 ../file.py', 'cd deck_bian_intro && sh ../go.sh', 'cd deck_bian_intro; echo "cd x"; cat ../../x', '# cd deck_bian_intro\ncat ../x', 'echo cd deck_bian_intro; cat ../x', 'cd deck_bian_intro; cat ~/x /etc/hosts']) assert.ok(look(c).length, c)
+  // 只讀出內容的不算腳本；內容會被執行的仍要列出來
+  for (const c of ['cat a.sh', 'head -5 a.sh | wc -l', 'ls a.sh 2>/dev/null']) assert.deepEqual(scripts(c), [], c)
+  for (const c of ['sh a.sh', 'cat a.sh | sh', 'cat a.sh > b.sh; sh b.sh', 'sh <(cat a.sh)', 'eval "$(cat a.sh)"', 'eval $(cat a.sh)', 'cat a.sh; sh a.sh', './a.sh', 'cat x && sh a.sh', 'cat a.sh |\nsh']) assert.ok(scripts(c).includes('a.sh'), c)
+})
