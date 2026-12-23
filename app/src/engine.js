@@ -242,16 +242,16 @@ export class Engine extends EventEmitter {
     if (!source && WRITE_TOOLS.has(name) && p && within(path.resolve(this.deck.dir, p), this.deck.dir)
       && !path.relative(real(this.deck.dir), real(path.resolve(this.deck.dir, p))).split(path.sep).includes('.claude')) return allow
     const shell = name === 'Bash' || name === 'PowerShell', cmd = String(input.command || '')
-    if (shell && this.isCheck(cmd)) { this.mark(toolUseID, '唯讀檢查，不需同意'); return allow }
+    if (shell && this.isCheck(cmd)) { this.mark(toolUseID, '唯讀檢查，不需允許'); return allow }
     const look = () => (shell ? scriptsIn(cmd, this.deck.dir, this.deck.pluginDir) : [])
     const scripts = look(), out = shell ? reaches(cmd, scripts, this.deck.dir, [this.deck.pluginDir, ...(this.toolDirs || [])]) : { paths: [], net: '' }
-    if (shell && this.autoRun && !out.paths.length && !out.net) { this.mark(toolUseID, '自動同意'); return allow }
+    if (shell && this.autoRun && !out.paths.length && !out.net) { this.mark(toolUseID, '自動允許'); return allow }
     const id = randomUUID()
     return new Promise(resolve => {
       const done = (ok, all) => {
         if (!this.permissions.delete(id)) return
-        if (!ok) { this.mark(toolUseID, '你不同意，未執行'); this.denied = input.description || (shell ? cmd.slice(0, 80) : `${name} ${p || ''}`) }
-        else this.mark(toolUseID, '你已同意')
+        if (!ok) { this.mark(toolUseID, '你不允許，未執行'); this.denied = input.description || (shell ? cmd.slice(0, 80) : `${name} ${p || ''}`) }
+        else this.mark(toolUseID, '你已允許')
         this.scan(); this.asking.delete(toolUseID)
         const edited = ok && shell ? this.handEdited() : ''
         const same = !ok || (!edited && JSON.stringify(look()) === JSON.stringify(scripts))
@@ -443,7 +443,7 @@ export class Engine extends EventEmitter {
       if (!touched) this.rollback(tip)
       let halt = null
       if (this.stopped) { this.log('info', '已停止。'); if (!pending) halt = { kind: 'stopped', title: '已停止，流程暫停在這裡。' } } else if (fault) { halt = { kind: 'error', ...explain(fault) }; this.log('error', halt.title + (halt.detail ? `\n${halt.detail}` : '')) } else if (final && !pending) this.store.done = true
-      else if (!pending && this.denied) halt = { kind: 'denied', title: `你不同意「${this.denied}」，流程暫停在這裡。`, what: this.denied }
+      else if (!pending && this.denied) halt = { kind: 'denied', title: `你不允許「${this.denied}」，流程暫停在這裡。`, what: this.denied }
       else if (!pending && !this.store.done) halt = { kind: 'idle', title: 'AI 已回覆，但沒有提出下一步。' }
       if (halt) this.store.halt = { ...halt, back: rest, again: touched || ['denied', 'idle'].includes(halt.kind) ? null : again, final: final || undefined }
       if (fault && !this.stopped) this.returnQueue() // 接著送也會失敗，先還給使用者
@@ -527,10 +527,10 @@ export function addText(content, text) {
   return last?.type === 'text' ? [...content.slice(0, -1), { ...last, text: `${last.text}\n\n${text}` }] : [...content, { type: 'text', text }]
 }
 
-/** 這一輪沒完成時要還給使用者的內容。AI 已經開始處理的，只還待審項目；已經同意的不必再審一次。 */
+/** 這一輪沒完成時要還給使用者的內容。AI 已經開始處理的，只還待審項目，並填回剛才的回答供修改（given）；已經核准的不必再審一次。 */
 export function leftover(back, touched, pending) {
   if (!touched) return back
-  return back?.pending && !back.agreed && !pending ? { pending: back.pending } : null
+  return back?.pending && !back.agreed && !pending ? { pending: back.pending, ...(back.answers ? { given: back.answers } : {}) } : null
 }
 
 /** 版本紀錄的說明：這一輪 AI 依據什麼修改。 */
@@ -573,8 +573,8 @@ export function answerText(a) {
 export function explain({ status, error, text = '' }) {
   status ||= +(/\b(?:API Error:?|status(?: code)?)\s*:?\s*(\d{3})\b/i.exec(text)?.[1] || 0)
   const detail = String(text).trim().slice(0, 300), r = (title, action) => ({ title, detail, action })
-  if ([401, 403].includes(status) || /authentication_failed|oauth_org|account_on_hold|verification_required/.test(error)) return r(`金鑰被拒絕${status ? `（狀態 ${status}）` : ''}。請到連線設定確認金鑰，或向公司確認權限。`, 'settings')
-  if (error === 'model_not_found' || status === 404) return r('端點找不到這個模型。請到連線設定確認模型名稱與網址。', 'settings')
+  if ([401, 403].includes(status) || /authentication_failed|oauth_org|account_on_hold|verification_required/.test(error)) return r(`金鑰被拒絕${status ? `（狀態 ${status}）` : ''}。請到「設定」確認金鑰，或向公司確認權限。`, 'settings')
+  if (error === 'model_not_found' || status === 404) return r('端點找不到這個模型。請到「設定」確認模型名稱與網址。', 'settings')
   if (error === 'billing_error') return r('帳戶額度不足，請確認用量或付款設定。')
   if (error === 'rate_limit' || status === 429) return r('目前達到用量上限，請稍後再試。')
   if (/No conversation found/i.test(text)) return r('找不到先前的 AI 對話。按「重試」會依資料夾裡的檔案接續。')

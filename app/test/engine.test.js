@@ -297,7 +297,7 @@ test('不同意、停止與完成分得清楚，對話紀錄標出沒有執行�
   const { engine } = await setup(t, [[use('Bash', { command: 'touch x', description: '建立' })], [say('好的')], [say('繼續了')], [say('全部完成')]])
   engine.on('change', () => { for (const p of engine.permissions.values()) queueMicrotask(() => p.done(false)) })
   await engine.send('跑', '跑')
-  assert.equal(engine.store.halt.kind, 'denied'); assert.match(engine.store.log.find(l => l.kind === 'tool').state, /不同意/)
+  assert.equal(engine.store.halt.kind, 'denied'); assert.match(engine.store.log.find(l => l.kind === 'tool').state, /不允許/)
   await engine.resume(); assert.equal(engine.store.halt.kind, 'idle')
   await engine.send('同意', '同意完稿', { final: true })
   assert.equal(engine.store.halt, null); assert.equal(engine.store.done, true)
@@ -343,7 +343,7 @@ test('原始素材有備份，AI 改寫前要先同意；指令改寫時會提�
   assert.deepEqual(asked, [['Write', true], ['Bash', false]]); assert.equal(read('FSD.txt'), '原文')
   assert.deepEqual(engine.store.alerts.map(a => [a.kind, a.name, a.backup]), [['source', '數據.csv', true]])
   const log = engine.store.log.filter(l => l.kind === 'tool')
-  assert.match(log.find(l => /FSD/.test(l.detail) && l.state)?.state, /不同意/); assert.equal(log.at(-1).state, '你已同意'); assert.match(log.at(-1).detail, /echo 指令/)
+  assert.match(log.find(l => /FSD/.test(l.detail) && l.state)?.state, /不允許/); assert.equal(log.at(-1).state, '你已允許'); assert.match(log.at(-1).detail, /echo 指令/)
   fs.writeFileSync(f('新素材.txt'), '後來加的') // 兩輪之間由使用者放入
   await engine.send('繼續', '繼續')
   assert.equal(asked.length, 2); assert.equal(read('out.txt'), '乙') // AI 自己產生的檔案不必問

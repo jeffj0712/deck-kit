@@ -162,7 +162,7 @@ async function open(dir) {
 }
 /** 舊版沒有記錄階段，從對話紀錄推算。 */
 function oldStep(store) {
-  const t = store.log.filter(l => l.kind === 'user').map(l => l.text), i = ['同意故事線', '核准 ghost deck', '同意樣板頁', '同意完稿'].findLastIndex(x => t.some(s => s.startsWith(x)))
+  const t = store.log.filter(l => l.kind === 'user').map(l => l.text), i = [/^(同意|核准)故事線/, /^核准 ghost deck/, /^(同意|核准)樣板頁/, /^(同意|核准)完稿/].findLastIndex(x => t.some(s => x.test(s)))
   return store.pending?.type === 'review' ? STAGES.indexOf(store.pending.stage) + 1 : i < 0 ? 0 : i + 2
 }
 function remember(dir, from) { settings.recent = [dir, ...(settings.recent || []).filter(d => d !== dir && d !== from)].slice(0, 12); saveSettings() }
@@ -177,7 +177,7 @@ function putBack(c, list, what = '排隊中的內容沒有送出') {
     if ('approval' in b) { c.deck.undoApproval(b.approval); n.p++ }
     for (const g of b.groups || []) { d[g.key] = [...g.comments, ...(d[g.key] || [])].map((x, i) => ({ ...x, id: i + 1 })); n.c += g.comments.length }
     if (b.answers && (!c.store.pending || c.store.pending.id === b.pending.id)) { c.store.pending = b.pending; d[b.pending.id] = b.answers; n.a++ } else if (b.answers) say(b.answersText)
-    else if (b.pending && !c.store.pending) { c.store.pending = b.pending; n.p++ }
+    else if (b.pending && !c.store.pending) { c.store.pending = b.pending; n.p++; if (b.given && !d[b.pending.id]) d[b.pending.id] = b.given }
     if (b.task) { d.task = b.task; c.store.fresh = true; c.store.sessionId = null; n.t = 1 } // 還沒開始，回到填寫任務的畫面
     if (b.files) { const f = d.files || { names: [], copied: [] }; d.files = { names: [...new Set([...b.files.names, ...f.names])], copied: [...new Set([...b.files.copied, ...f.copied])] }; n.f = 1 }
     if (b.text) say(b.text)
@@ -256,7 +256,7 @@ function need() { if (!cur) throw new Error('請先開啟簡報'); return cur }
 function ready() {
   const c = need()
   if (!fs.existsSync(c.dir)) throw new Error('找不到簡報資料夾，可能已改名或搬移。請先重新指定位置。')
-  if (!getKey()) throw new Error('請先到「連線設定」填寫 API key')
+  if (!getKey()) throw new Error('請先到「設定」填寫 API key')
   c.engine.env = engineEnv(); c.engine.model = (settings.model || '').trim()
   return c
 }
@@ -329,7 +329,7 @@ const handlers = {
     return testConnection({ ...c.next, apiKey: c.key || getKey() }, (u, i) => net.fetch(u, { ...i, credentials: 'omit' }))
   },
   settingsSave(s) {
-    if (running().length) throw new Error(`「${path.basename(running()[0].dir)}」的 AI 執行中，請先停止再更改連線設定。`)
+    if (running().length) throw new Error(`「${path.basename(running()[0].dir)}」的 AI 執行中，請先停止再更改設定。`)
     const c = checkSettings(s); if (c.confirm) return c
     const { next, key } = c
     if (key) {
@@ -492,7 +492,7 @@ const handlers = {
     const c = ready(), p = c.store.pending
     if (c.engine.running) throw new Error('AI 還在執行，請等這一輪結束再核准。')
     if (c.approving) throw new Error('正在處理上一次的核准。')
-    if (c.store.halt?.back) { c.engine.release(); c.engine.changed(); throw new Error('剛才沒有送到 AI 的內容已經放回，請看過後再同意。') }
+    if (c.store.halt?.back) { c.engine.release(); c.engine.changed(); throw new Error('剛才沒有送到 AI 的內容已經放回，請看過後再核准。') }
     c.approving = true
     try {
       const text = reply(c, review), own = p?.type === 'review' && p.stage === target
@@ -504,9 +504,9 @@ const handlers = {
       await refresh(c)
       if (c.fileError) throw new Error('讀不到簡報資料夾，沒有核准：' + c.fileError)
       const file = own && p.pptx, f = c.files.pptx.find(x => x.path === file)
-      if (file && !f) throw new Error('找不到這份 pptx，不能同意。')
+      if (file && !f) throw new Error('找不到這份 pptx，不能核准。')
       if (!shown || (file ? f.mtime : c.files.hash[target]) !== shown) throw new Error('檔案在你看過之後有變更，已重新載入。請看過標示「有修改」的地方再核准。')
-      if (file && c.loaded.get(file) !== stamp(c, file)) throw new Error('這份 pptx 還沒有成功載入，不能同意。')
+      if (file && c.loaded.get(file) !== stamp(c, file)) throw new Error('這份 pptx 還沒有成功載入，不能核准。')
       if (c.store.pending !== p || c.engine.running) throw new Error('狀態已經改變，請再確認一次。')
       if (target === 'ghostdeck') {
         const at = Date.now(), approval = c.store.approval || null, step = c.store.step, msg = await c.deck.approve(c.store.sessionId, shown)
@@ -518,11 +518,11 @@ const handlers = {
         const at = Date.now(); if (text) record(c, p, review, label, at)
         if (review) dropDraft(c, review.id)
         c.store.step = STAGES.indexOf(target) + 2; if (target === 'final') c.store.final = file
-        if (target === 'storyline') c.engine.versions.keep('storyline.md', '已同意故事線')
-        else if (file && path.dirname(c.deck.inside(file)) === c.deck.inside('.')) c.engine.versions.keep(path.basename(file), `已同意${label}`)
+        if (target === 'storyline') c.engine.versions.keep('storyline.md', '已核准故事線')
+        else if (file && path.dirname(c.deck.inside(file)) === c.deck.inside('.')) c.engine.versions.keep(path.basename(file), `已核准${label}`)
         if (target === 'final') try { c.delivery.draft(file) } catch (e) { c.engine.log('error', '無法另存 AI 初稿：' + plainError(e)) }
         const back = { pending: p, agreed: true, ...(text ? { qa: at, answers: review.answers, answersText: text } : {}) }, add = attach(c, back)
-        c.engine.send((target === 'final' ? `使用者已審閱並同意完稿「${file}」。「${file.replace(/\.pptx$/i, '_製作版.pptx')}」與「_AI初稿」由應用產生，不需要你執行或另存。請附上變更摘要與待判斷清單。` : `使用者已審閱並同意${label}，請繼續下一步。`) + (text ? `請把以下回答套用到後續內容。\n\n${text}` : '') + (add ? `\n\n${add}\n${FILES_NOTE}` : ''), [`同意${label}`, text, add].filter(Boolean).join('\n\n'), { answers: true, final: target === 'final', back })
+        c.engine.send((target === 'final' ? `使用者已審閱並同意完稿「${file}」。「${file.replace(/\.pptx$/i, '_製作版.pptx')}」與「_AI初稿」由應用產生，不需要你執行或另存。請附上變更摘要與待判斷清單。` : `使用者已審閱並同意${label}，請繼續下一步。`) + (text ? `請把以下回答套用到後續內容。\n\n${text}` : '') + (add ? `\n\n${add}\n${FILES_NOTE}` : ''), [`核准${label}`, text, add].filter(Boolean).join('\n\n'), { answers: true, final: target === 'final', back })
       }
     } finally { c.approving = false }
     await refresh(); return snapshot()
