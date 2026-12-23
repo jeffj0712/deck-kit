@@ -8,7 +8,7 @@ brief → 故事線 → ghost deck →【你親自核准】→ 樣板頁 → 量
 
 ## 選擇使用方式
 
-| | 桌面應用「簡報審稿台」（開發中） | Claude Code plugin |
+| | 桌面應用「PPTSD」（開發中） | Claude Code plugin |
 |---|---|---|
 | 操作方式 | 逐題回答、在投影片上圈選寫評語、按鈕核准 | 在 Claude Code 對話中輸入指令 |
 | 需要 | Claude API key，或公司提供的服務網址與 API key | Claude Code |

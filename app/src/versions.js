@@ -2,6 +2,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
+import { Err, Msg, keep } from './i18n.js'
 
 export const KEEP = 10 // 每個檔案保留最近幾版；使用者同意過的版本另外保留
 
@@ -16,10 +17,10 @@ export class Versions {
 
   /** 給介面的清單，新的在前。 */
   list() {
-    return Object.fromEntries(Object.entries(this.read()).map(([name, l]) => [name, l.map(({ n, file, at, label, kept, mtime, notes }) => ({ n, path: `.deck/versions/${file}`, at, label, kept, mtime, notes })).reverse()]))
+    return Object.fromEntries(Object.entries(this.read()).map(([name, l]) => [name, l.map(({ file, hash, ...v }) => ({ ...v, path: `.deck/versions/${file}` })).reverse()]))
   }
 
-  /** replace：最新一版是這個編號時，用新的內容取代它。
+  /** label：字串或 Msg，說明這一版怎麼來的。replace：最新一版是這個編號時，用新的內容取代它。
    *  內容和最新一版相同就不重複存。回傳新版本，沒有存則回傳 null。 */
   save(name, label, notes, replace) {
     const src = this.deck.inside(name), mtime = fs.statSync(src).mtimeMs
@@ -38,7 +39,7 @@ export class Versions {
     const n = as || (last?.n || 0) + 1, { name: stem, ext } = path.parse(name), file = `${stem}_第${n}版${ext}`, to = path.join(this.dir, file)
     fs.rmSync(to, { force: true })
     fs.writeFileSync(to, data, { mode: 0o444 }) // 唯讀，避免用 PowerPoint 開啟時改到紀錄
-    const v = { n, file, at: Date.now(), label, hash, mtime, ...(notes?.length ? { notes } : {}) }
+    const v = { n, file, at: Date.now(), ...keep('label', label), hash, mtime, ...(notes?.length ? { notes } : {}) }
     const all = [...list, v], old = all.filter(x => !x.kept).slice(0, -KEEP).filter(x => x !== v && !this.pinned.has(`${name}\n${x.n}`))
     index[name] = all.filter(x => !old.includes(x)); this.write(index)
     for (const x of old) this.remove(x.file)
@@ -59,7 +60,7 @@ export class Versions {
   /** 清掉暫存。上次執行到一半就關閉時，先把留下的內容列為版本。 */
   clearHeld(rescue) {
     const box = path.join(this.dir, '執行中'); if (!fs.existsSync(box)) return
-    if (rescue) for (const f of fs.readdirSync(box).sort()) try { this.adopt(f.replace(/^\d+_/, ''), path.join(box, f), '上次中斷前的內容') } catch { /* 略過讀不到的 */ }
+    if (rescue) for (const f of fs.readdirSync(box).sort()) try { this.adopt(f.replace(/^\d+_/, ''), path.join(box, f), Msg`上次中斷前的內容`) } catch { /* 略過讀不到的 */ }
     fs.rmSync(box, { recursive: true, force: true })
   }
 
@@ -72,7 +73,7 @@ export class Versions {
   saveAll(label, { notes, pptxOnly } = {}) {
     const out = [], failed = []
     for (const n of Object.keys(pptxOnly ? this.deck.pptxTimes() : this.deck.times())) {
-      try { const v = this.save(n, typeof label === 'function' ? label(n) : label, notes?.[n]); if (v) out.push([n, v.n]) } catch (e) { failed.push(`${n}：${e.message}`) }
+      try { const v = this.save(n, typeof label === 'function' ? label(n) : label, notes?.[n]); if (v) out.push([n, v.n]) } catch (e) { failed.push(Msg`${n}：${e}`) }
     }
     return { saved: out, failed }
   }
@@ -81,18 +82,18 @@ export class Versions {
   keep(name, label) {
     this.save(name, label)
     const index = this.read(), last = index[name]?.at(-1)
-    if (last) { last.kept = label; this.write(index) }
+    if (last) { Object.assign(last, keep('kept', label)); this.write(index) }
   }
 
   /** 先存下目前內容，再把舊版寫回工作檔，並記成新的一版。 */
   restore(name, n) {
     const v = this.read()[name]?.find(x => x.n === n)
-    if (!v) throw new Error('找不到這個版本')
+    if (!v) throw Err`找不到這個版本`
     const data = fs.readFileSync(path.join(this.dir, path.basename(v.file)))
-    if (createHash('sha256').update(data).digest('hex') !== v.hash) throw new Error('這個版本的檔案已損壞，沒有還原。')
+    if (createHash('sha256').update(data).digest('hex') !== v.hash) throw Err`這個版本的檔案已損壞，沒有還原。`
     const dst = path.join(fs.realpathSync(this.deck.dir), path.basename(name))
-    if (fs.existsSync(dst)) { this.deck.inside(name); this.save(name, '還原前的內容') } // 檔案被刪掉時直接放回
+    if (fs.existsSync(dst)) { this.deck.inside(name); this.save(name, Msg`還原前的內容`) } // 檔案被刪掉時直接放回
     fs.writeFileSync(dst, data)
-    this.save(name, `還原自第 ${n} 版`)
+    this.save(name, Msg`還原自第 ${n} 版`)
   }
 }

@@ -1,16 +1,17 @@
 // 連線設定：Anthropic 官方 API，或公司提供的 base_url 加 API key。不依賴 Electron，方便測試。
+import { Err, T } from './i18n.js'
 
 export const OFFICIAL = 'https://api.anthropic.com'
 
 /** 整理使用者貼上的網址：補協定、去掉結尾斜線與 API 路徑（引擎會自己加上 /v1/messages）。 */
 export function normalizeBase(raw) {
   let s = String(raw || '').trim()
-  if (!s) throw new Error('請填寫服務網址')
+  if (!s) throw Err`請填寫服務網址`
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = 'https://' + s
   let u
-  try { u = new URL(s) } catch { throw new Error('服務網址格式不正確') }
-  if (!/^https?:$/.test(u.protocol)) throw new Error('服務網址必須以 https:// 或 http:// 開頭')
-  if (u.username || u.password) throw new Error('請不要把帳號密碼寫在服務網址裡')
+  try { u = new URL(s) } catch { throw Err`服務網址格式不正確` }
+  if (!/^https?:$/.test(u.protocol)) throw Err`服務網址必須以 https:// 或 http:// 開頭`
+  if (u.username || u.password) throw Err`請不要把帳號密碼寫在服務網址裡`
   const path = u.pathname.replace(/\/+$/, '').replace(/\/v1(\/(messages|models|chat\/completions|responses))?$/, '')
   return u.origin + path
 }
@@ -24,8 +25,8 @@ const headersFor = (auth, key) => (auth === 'bearer' ? { authorization: 'Bearer 
 
 /** 常見的連線錯誤換成中文，保留原本的代碼供資訊單位查詢。 */
 function netError(m) {
-  const t = [[/NAME_NOT_RESOLVED|ENOTFOUND|EAI_AGAIN/, '找不到這個網址'], [/CONNECTION_REFUSED|ECONNREFUSED/, '對方拒絕連線'], [/CERT|certificate|SSL/i, '憑證驗證失敗，可能需要公司根憑證'], [/PROXY|TUNNEL/, '公司的代理伺服器擋下連線'], [/INTERNET_DISCONNECTED|NETWORK_CHANGED|ADDRESS_UNREACHABLE|ENETUNREACH/, '沒有網路連線'], [/TIMED_OUT|ETIMEDOUT/, '連線逾時'], [/CONNECTION_(RESET|CLOSED)|ECONNRESET/, '連線中途中斷']].find(([r]) => r.test(m))
-  return t ? `${t[1]}（${m}）` : m
+  const t = [[/NAME_NOT_RESOLVED|ENOTFOUND|EAI_AGAIN/, T`找不到這個網址`], [/CONNECTION_REFUSED|ECONNREFUSED/, T`對方拒絕連線`], [/CERT|certificate|SSL/i, T`憑證驗證失敗，可能需要公司根憑證`], [/PROXY|TUNNEL/, T`公司的代理伺服器擋下連線`], [/INTERNET_DISCONNECTED|NETWORK_CHANGED|ADDRESS_UNREACHABLE|ENETUNREACH/, T`沒有網路連線`], [/TIMED_OUT|ETIMEDOUT/, T`連線逾時`], [/CONNECTION_(RESET|CLOSED)|ECONNRESET/, T`連線中途中斷`]].find(([r]) => r.test(m))
+  return t ? T`${t[1]}（${m}）` : m
 }
 
 async function call(fetchFn, url, init) {
@@ -39,7 +40,7 @@ async function call(fetchFn, url, init) {
     try { json = JSON.parse(text) } catch { /* 不是 JSON */ }
     return { status: r.status, json, text }
   } catch (e) {
-    return { status: 0, error: ctl.signal.aborted ? '連線逾時' : netError(e.message) }
+    return { status: 0, error: ctl.signal.aborted ? T`連線逾時` : netError(e.message) }
   } finally { clearTimeout(t) }
 }
 
@@ -51,13 +52,13 @@ const looksAnthropic = r => r.json?.type === 'message' || r.json?.type === 'erro
  * 回傳 { ok, auth, message, warning }。
  */
 export async function testConnection({ mode, baseUrl, apiKey, model }, fetchFn) {
-  if (!apiKey) return { ok: false, message: '請填寫 API key' }
+  if (!apiKey) return { ok: false, message: T`請填寫 API key` }
   let base
   try { base = mode === 'gateway' ? normalizeBase(baseUrl) : OFFICIAL } catch (e) { return { ok: false, message: e.message } }
   const useModel = (model || '').trim() || DEFAULT_MODEL
   const body = JSON.stringify({ model: useModel, max_tokens: 1, messages: [{ role: 'user', content: '.' }] })
   const warning = isPlain(base)
-    ? '這個網址沒有加密，金鑰與簡報內容會以明文傳送，請確認只在公司內網使用。' : ''
+    ? T`這個網址沒有加密，金鑰與簡報內容會以明文傳送，請確認只在公司內網使用。` : ''
 
   let last
   for (const auth of mode === 'gateway' ? ['bearer', 'x-api-key'] : ['x-api-key']) {
@@ -67,13 +68,13 @@ export async function testConnection({ mode, baseUrl, apiKey, model }, fetchFn) 
       body,
     })
     last = r
-    if (r.status === 0) return { ok: false, message: `連不到 ${base}：${r.error}。請確認網址、VPN 與公司網路。` }
-    if (r.status === 200 && r.json?.type === 'message') return { ok: true, auth, message: `連線成功（模型 ${r.json.model || useModel}）`, warning }
+    if (r.status === 0) return { ok: false, message: T`連不到 ${base}：${r.error}。請確認網址、VPN 與公司網路。` }
+    if (r.status === 200 && r.json?.type === 'message') return { ok: true, auth, message: T`連線成功（模型 ${r.json.model || useModel}）`, warning }
     if (r.status === 401 || r.status === 403) continue
-    if (r.status === 429) return { ok: true, auth, message: '金鑰有效，但目前達到用量上限。' + errText(r), warning }
-    if (r.status >= 500) return { ok: false, auth, message: `端點暫時異常（狀態 ${r.status}），請稍後再試。${errText(r)}` }
+    if (r.status === 429) return { ok: true, auth, message: T`金鑰有效，但目前達到用量上限。` + errText(r), warning }
+    if (r.status >= 500) return { ok: false, auth, message: T`端點暫時異常（狀態 ${r.status}），請稍後再試。${errText(r)}` }
     if (looksAnthropic(r) || (r.status === 400 && /model/i.test(errText(r)))) {
-      return { ok: false, auth, message: `端點有回應，但不接受這個請求：${errText(r) || '狀態 ' + r.status}。請確認模型名稱「${useModel}」。` }
+      return { ok: false, auth, message: T`端點有回應，但不接受這個請求：${errText(r) || T`狀態 ${r.status}`}。請確認模型名稱「${useModel}」。` }
     }
     break
   }
@@ -84,12 +85,12 @@ export async function testConnection({ mode, baseUrl, apiKey, model }, fetchFn) 
       method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + apiKey }, body,
     })
     if (o.json && (o.json.object === 'chat.completion' || (o.status !== 404 && o.status !== 405 && o.status !== 401 && o.status !== 403 && o.json.error))) {
-      return { ok: false, format: 'openai', message: '這是 OpenAI 相容端點，沒有提供 Claude 格式的 /v1/messages。目前版本只支援 Claude 格式，請向公司詢問是否有 Claude 格式的網址。' }
+      return { ok: false, format: 'openai', message: T`這是 OpenAI 相容端點，沒有提供 Claude 格式的 /v1/messages。目前版本只支援 Claude 格式，請向公司詢問是否有 Claude 格式的網址。` }
     }
   }
-  if (last.status === 401 || last.status === 403) return { ok: false, message: `金鑰被拒絕（狀態 ${last.status}）。${errText(last)}` }
-  if (last.status >= 300 && last.status < 400) return { ok: false, message: '這個網址會轉址到其他位置，請填寫最終的 API 網址。' }
-  return { ok: false, message: `這個網址沒有提供 Claude 格式的 API（狀態 ${last.status}）。請確認服務網址。${errText(last)}` }
+  if (last.status === 401 || last.status === 403) return { ok: false, message: T`金鑰被拒絕（狀態 ${last.status}）。${errText(last)}` }
+  if (last.status >= 300 && last.status < 400) return { ok: false, message: T`這個網址會轉址到其他位置，請填寫最終的 API 網址。` }
+  return { ok: false, message: T`這個網址沒有提供 Claude 格式的 API（狀態 ${last.status}）。請確認服務網址。${errText(last)}` }
 }
 
 /** AI 指令的外層腳本：先移除金鑰，再用同一個 shell 執行。 */

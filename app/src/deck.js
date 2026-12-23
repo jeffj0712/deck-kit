@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
+import { Err, Msg, T } from './i18n.js'
 
 const sha = b => createHash('sha256').update(b).digest('hex')
 export const TEXTS = ['brief.md', 'storyline.md', 'ghostdeck.md']
@@ -14,7 +15,7 @@ export function run(cmd, args, { env, cwd, input, timeout = 120000 } = {}) {
     let out = '', err = '', done = false
     const end = r => { if (!done) { done = true; clearTimeout(t); resolve(r) } }
     const p = spawn(cmd, args, { env, cwd, windowsHide: true })
-    const t = setTimeout(() => { p.kill(); end({ code: -1, out, err: err + '執行逾時' }) }, timeout)
+    const t = setTimeout(() => { p.kill(); end({ code: -1, out, err: err + T`執行逾時` }) }, timeout)
     p.stdout.setEncoding('utf8').on('data', d => { out += d })
     p.stderr.setEncoding('utf8').on('data', d => { err += d })
     p.on('error', e => end({ code: -1, out, err: e.message }))
@@ -86,15 +87,15 @@ export class Deck {
         const r = await run(c, [...pre, '-c', 'import sys;sys.exit(sys.version_info[0]!=3)'], { env: this.env })
         if (r.code === 0) { this.py = [c, pre]; break }
       }
-      if (!this.py) return { code: -1, out: '', err: '找不到 Python 3' }
+      if (!this.py) return { code: -1, out: '', err: T`找不到 Python 3` }
     }
     return run(this.py[0], [...this.py[1], ...args], { env: this.env, ...opt })
   }
 
   async json(script, args, input) {
     const r = await this.python([path.join(this.pyDir, script), this.scripts, ...args], { timeout: 330000, input })
-    if (/PackageNotFoundError|BadZipFile/.test(r.err)) throw new Error('這份 pptx 已損壞，或不是有效的 pptx。可以從版本紀錄還原。')
-    if (r.code !== 0) throw new Error(r.err.trim().split('\n').pop() || '腳本執行失敗')
+    if (/PackageNotFoundError|BadZipFile/.test(r.err)) throw Err`這份 pptx 已損壞，或不是有效的 pptx。可以從版本紀錄還原。`
+    if (r.code !== 0) { const why = r.err.trim().split('\n').pop(); throw why ? new Error(why) : Err`腳本執行失敗` }
     return JSON.parse(r.out)
   }
 
@@ -103,13 +104,13 @@ export class Deck {
   /** 限制在簡報資料夾內，連結指到外面也不接受。 */
   inside(rel) {
     const root = fs.realpathSync(this.dir), full = fs.realpathSync(path.resolve(root, rel))
-    if (full !== root && !full.startsWith(root + path.sep)) throw new Error('檔案不在簡報資料夾內')
+    if (full !== root && !full.startsWith(root + path.sep)) throw Err`檔案不在簡報資料夾內`
     return full
   }
 
   async pptx(rel) {
     const full = this.inside(rel)
-    if (!/\.pptx$/i.test(full)) throw new Error('只能開啟 pptx')
+    if (!/\.pptx$/i.test(full)) throw Err`只能開啟 pptx`
     const out = fs.mkdtempSync(path.join(this.tmpDir || os.tmpdir(), 'deck-view-'))
     try {
       const d = await this.json('pptx_state.py', [full, out])
@@ -124,7 +125,9 @@ export class Deck {
   /** 把 docx、xlsx 或 pptx 轉成文字，寫到 to。 */
   async extract(src, to) {
     const r = await this.python([path.join(this.pyDir, 'extract.py'), this.scripts, src, to], { timeout: 180000 })
-    if (r.code !== 0) throw new Error(/BadZipFile|PackageNotFoundError/.test(r.err) ? '檔案已損壞、有密碼保護，或格式不正確。' : r.err.trim().split('\n').pop() || '無法讀取')
+    if (r.code === 0) return
+    const why = r.err.trim().split('\n').pop()
+    throw /BadZipFile|PackageNotFoundError/.test(r.err) ? Err`檔案已損壞、有密碼保護，或格式不正確。` : why ? new Error(why) : Err`無法讀取`
   }
   slideTexts(files) { return this.json('deliver.py', ['texts', ...files]) }
 
@@ -143,7 +146,7 @@ export class Deck {
 
   /** 讀取某一版的文字檔。ghost deck 另外解析成頁面。 */
   async text(rel) {
-    const full = this.inside(rel); if (!/\.md$/i.test(full)) throw new Error('不支援的檔案')
+    const full = this.inside(rel); if (!/\.md$/i.test(full)) throw Err`不支援的檔案`
     return /ghostdeck/.test(path.basename(full)) ? { pages: (await this.json('deck_state.py', [this.dir, full])).pages } : { text: fs.readFileSync(full, 'utf8') }
   }
 
@@ -152,9 +155,9 @@ export class Deck {
    * at：{ line } 或 { page, point }，point 是第幾個支撐點，0 代表標題。old 是使用者看到的原文，和檔案不同就不寫入。
    */
   async editText(target, at, old, text) {
-    const name = { storyline: 'storyline.md', ghostdeck: 'ghostdeck.md' }[target]; if (!name) throw new Error('只能直接修改故事線與 ghost deck。')
-    text = text.replace(/\s+/g, ' ').trim(); if (!text) throw new Error('內容不能空白。要刪除這一句，請寫評語。')
-    const file = this.inside(name), before = fs.readFileSync(file, 'utf8'), lines = before.split('\n'), changed = () => new Error('檔案剛才有變更，請看過目前的內容再改。')
+    const name = { storyline: 'storyline.md', ghostdeck: 'ghostdeck.md' }[target]; if (!name) throw Err`只能直接修改故事線與 ghost deck。`
+    text = text.replace(/\s+/g, ' ').trim(); if (!text) throw Err`內容不能空白。要刪除這一句，請寫評語。`
+    const file = this.inside(name), before = fs.readFileSync(file, 'utf8'), lines = before.split('\n'), changed = () => Err`檔案剛才有變更，請看過目前的內容再改。`
     const i = target === 'storyline' ? at.line : ghostLine(lines, at.page, at.point), p = splitLine(lines[i] ?? '', target === 'ghostdeck' && !at.point)
     if (!p || p.text !== old) throw changed()
     lines[i] = p.head + text + p.tail
@@ -162,14 +165,14 @@ export class Deck {
     if (target === 'storyline') return name
     // 改完再解析一次：文字若剛好像欄位名稱，會破壞這一頁的格式
     const s = await this.state().catch(() => null), raw = s?.pages.find(x => x.page === at.page)?.raw
-    if (!raw || (at.point ? raw.points[at.point - 1] : raw.title) !== text) { fs.writeFileSync(file, before); throw new Error('這段文字會破壞 ghost deck 的格式，沒有存檔。請換一種寫法。') }
+    if (!raw || (at.point ? raw.points[at.point - 1] : raw.title) !== text) { fs.writeFileSync(file, before); throw Err`這段文字會破壞 ghost deck 的格式，沒有存檔。請換一種寫法。` }
     return name
   }
 
   /** 移到「舊版」資料夾，不覆蓋同名檔。 */
   archive(rel) {
     const from = this.inside(rel), old = path.join(this.dir, '舊版')
-    if (!/\.pptx$/i.test(from)) throw new Error('只能處理 pptx')
+    if (!/\.pptx$/i.test(from)) throw Err`只能處理 pptx`
     fs.mkdirSync(old, { recursive: true }); this.inside('舊版')
     const { name, ext } = path.parse(from)
     let to, i = 1
@@ -204,13 +207,13 @@ export class Deck {
     })
     const msg = (() => { try { return JSON.parse(r.out).hookSpecificOutput?.additionalContext } catch { return null } })()
     const a = msg && this.diskApproval()
-    if (!a) throw new Error('核准沒有寫入：' + (r.err.trim() || r.out || '關卡沒有回應'))
+    if (!a) throw Err`核准沒有寫入：${r.err.trim() || r.out || Msg`關卡沒有回應`}`
     if (hash && a.record.sha256 !== hash) {
       fs.rmSync(path.join(this.dir, '.deck', 'approved.json'), { force: true }); this.store.approval = null
-      throw new Error('ghost deck 剛才又有變更，沒有核准。請重新看過。')
+      throw Err`ghost deck 剛才又有變更，沒有核准。請重新看過。`
     }
     this.store.approval = a
-    if (!this.approved()) throw new Error('ghost deck 剛才又有變更，沒有核准。請重新看過。')
+    if (!this.approved()) throw Err`ghost deck 剛才又有變更，沒有核准。請重新看過。`
     return msg
   }
 
@@ -266,7 +269,7 @@ export class Deck {
   }
   putBack(from, rel) {
     const to = path.join(this.dir, rel); this.inside(path.dirname(rel))
-    if (fs.existsSync(to)) throw new Error('原本的位置已經有同名的檔案，請先移開。')
+    if (fs.existsSync(to)) throw Err`原本的位置已經有同名的檔案，請先移開。`
     fs.renameSync(this.inside(from), to)
   }
 }

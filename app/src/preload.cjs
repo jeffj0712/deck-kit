@@ -1,6 +1,6 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
-const names = ['state', 'settingsSave', 'settingsTest', 'settingsClear', 'pickCa', 'envCheck', 'envInstall',
+const names = ['state', 'language', 'settingsSave', 'settingsTest', 'settingsClear', 'pickCa', 'envCheck', 'envInstall',
   'deckCreate', 'deckPick', 'deckOpen', 'deckRelocate', 'deckInto', 'deckForget', 'exportPptx', 'remake', 'openUrl', 'pickFiles', 'dropFile', 'editText', 'halt', 'versionText', 'start', 'send', 'comments', 'draft',
   'approve', 'permit', 'askAgain', 'alert', 'stop', 'pptx', 'archive', 'restore', 'openFile']
 const api = Object.fromEntries(names.map(n => [n, arg => ipcRenderer.invoke(n, arg)]))

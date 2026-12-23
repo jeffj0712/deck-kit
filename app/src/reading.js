@@ -1,6 +1,7 @@
 // 把 Word、Excel 與舊 pptx 轉成文字給 AI 讀。AI 不必自己寫程式擷取，使用者也少看幾張同意卡。
 import fs from 'node:fs'
 import path from 'node:path'
+import { Err, keep } from './i18n.js'
 
 const KIND = /\.(docx|xlsx|xlsm|pptx)$/i, OLD = /\.(doc|xls|ppt)$/i
 const MAX = 100 * 1024 * 1024
@@ -20,13 +21,13 @@ export class Reading {
       if (was && (this.store.final === name || this.store.work?.includes(name))) { now[name] = was; continue } // 已經成為工作檔，AI 自己改的不必再轉
       if (stopped()) continue
       try {
-        if (OLD.test(name)) throw new Error('這是舊版 Office 格式，請另存成新格式（docx、xlsx 或 pptx）再加入。')
+        if (OLD.test(name)) throw Err`這是舊版 Office 格式，請另存成新格式（docx、xlsx 或 pptx）再加入。`
         const src = this.deck.inside(name), size = fs.statSync(src).size
-        if (size > MAX) throw new Error('檔案超過 100 MB，沒有轉成文字。')
+        if (size > MAX) throw Err`檔案超過 100 MB，沒有轉成文字。`
         fs.mkdirSync(path.join(this.deck.dir, TEXT_DIR), { recursive: true })
         await this.deck.extract(src, path.join(this.deck.inside(TEXT_DIR), ...`${name}.md`.split('/')))
         now[name] = { v, out }; done.push(name)
-      } catch (e) { now[name] = { v, error: e.message }; failed.push(name) }
+      } catch (e) { now[name] = { v, ...keep('error', e) }; failed.push(name) }
     }
     return { done, failed }
   }

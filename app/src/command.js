@@ -3,6 +3,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { T } from './i18n.js'
 
 const EXT = '(?:py|js|mjs|cjs|ts|sh|bash|zsh|command|ps1|bat|cmd|rb|pl)'
 const MAX = 200000
@@ -162,7 +163,7 @@ export function reaches(cmd, scripts, dir, allowed = []) {
     const own = new Set(['HOME', 'PWD', ...[...text.matchAll(/(?:^|[\s;&|(])(\w+)=|\bfor\s+(\w+)\s+in\b|\bread\s+(?:-\w+\s+)*(\w+)/g)].flatMap(m => m.slice(1).filter(Boolean))])
     for (const m of text.matchAll(/\$\{?([A-Za-z_]\w*)\}?(?=["']?(?:[/\s;|&]|$))/g)) if (!own.has(m[1]) && (/^(TMPDIR|TMP|TEMP|OLDPWD)$/.test(m[1]) || text[m.index + m[0].length] === '/')) hits.add(m[0])
     if (/(?:^|[;&|(\n])\s*cd\s*(?:-\s*)?(?=$|[;&|\n])/.test(text)) hits.add('cd')
-    for (const m of text.matchAll(APP_CMD)) hits.add(`${m[1]}（會操作其他應用或系統）`)
+    for (const m of text.matchAll(APP_CMD)) hits.add(T`${m[1]}（會操作其他應用或系統）`)
     // 用捷徑（symlink）cd 到資料夾外
     for (const d of where.all) if (roots.some(r => inside(d, r)) && !roots.some(r => inside(real(d), r))) hits.add(d)
     return where
@@ -175,13 +176,13 @@ export function reaches(cmd, scripts, dir, allowed = []) {
     const own = from(s), bases = [...new Set([...(moves ? top.all : own.length ? own : called), ...(/__file__|__dirname|import\.meta|BASH_SOURCE|\$0|__dir__/.test(s.text) ? [real(path.dirname(path.resolve(dir, s.path)))] : [])])]
     if (!bases.length) bases.push(...top.all)
     if (path.isAbsolute(s.path)) hits.add(s.path)
-    if (s.cut) hits.add(`${s.path}（太長，沒有全部檢查）`)
+    if (s.cut) hits.add(T`${s.path}（太長，沒有全部檢查）`)
     if (/\.(sh|bash|zsh|command)$/i.test(s.path)) { shell(s.text.replace(/^#.*$/gm, ''), bases); continue }
     for (const m of s.text.matchAll(/["'`]((?:\/|~|\.\.|[A-Za-z]:[\\/])[^"'`\n]*)["'`]/g)) if (!/^(\/+|~)$/.test(m[1]) && !m[1].startsWith('//')) check(m[1], bases)
-    if (/\b(?:listdir|walk|scandir|Path|rmtree|glob|chdir|readdirSync|rmSync)\(\s*["'](?:\/|~)["']/.test(s.text)) hits.add(`${s.path}：/`)
-    if (/Path\.home\(|expanduser\(|homedir\(/.test(s.text)) hits.add(`${s.path}：使用者資料夾`)
+    if (/\b(?:listdir|walk|scandir|Path|rmtree|glob|chdir|readdirSync|rmSync)\(\s*["'](?:\/|~)["']/.test(s.text)) hits.add(T`${s.path}：/`)
+    if (/Path\.home\(|expanduser\(|homedir\(/.test(s.text)) hits.add(T`${s.path}：使用者資料夾`)
     const app = /subprocess|os\.system|child_process/.test(s.text) && /["'](osascript|open|xdg-open)(?=["'\s])/.exec(s.text)
-    if (app) hits.add(`${app[1]}（會操作其他應用或系統）`)
+    if (app) hits.add(T`${app[1]}（會操作其他應用或系統）`)
   }
   const net = NET_CMD.exec(cmd) || [cmd, ...scripts.map(s => s.text)].map(t => NET_CODE.exec(t)).find(Boolean) || scripts.filter(s => /sh$/i.test(s.path)).map(s => NET_CMD.exec(s.text)).find(Boolean)
   return { paths: [...hits].slice(0, 8), net: net ? net.slice(1).find(Boolean) : '' }

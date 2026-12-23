@@ -2,6 +2,7 @@
 // 素材先備份到 .deck/素材備份，AI 執行期間有變更時提醒使用者，可以還原。
 import fs from 'node:fs'
 import path from 'node:path'
+import { Err } from './i18n.js'
 
 const FLOW = /^(brief|storyline|ghostdeck)\.md$/i
 const MAX = 100 * 1024 * 1024 // 太大的檔案不備份，只提醒
@@ -56,7 +57,7 @@ export class Sources {
   same(rel) { try { return fs.readFileSync(this.full(rel)).equals(fs.readFileSync(this.backup(rel))) } catch { return false } }
   /** 還原成執行前的內容。目前的內容不同時先另存一份，回傳另存的位置。 */
   restore(rel) {
-    if (!this.has(rel) || !fs.existsSync(this.backup(rel))) throw new Error('找不到這份素材的備份')
+    if (!this.has(rel) || !fs.existsSync(this.backup(rel))) throw Err`找不到這份素材的備份`
     const to = this.full(rel); let kept = ''
     if (fs.existsSync(to) && !this.same(rel)) {
       const { dir, name, ext } = path.posix.parse(rel), base = path.posix.join('.deck/素材還原前', dir, name)

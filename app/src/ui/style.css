@@ -110,7 +110,7 @@ button[aria-pressed=true] code,.stage code{background:none;padding:0}.dom{color:
 #more,#ver,#filter,#cmpver{border-color:var(--ctl)}#more,#ver{width:auto;max-width:180px}
 .menu{position:relative}.menu>summary{list-style:none;min-height:32px;width:36px;display:grid;place-items:center;border:1px solid var(--ctl);border-radius:4px;background:var(--panel)}.menu>summary::-webkit-details-marker{display:none}
 .menu>summary:hover,.menu[open]>summary{background:var(--hover)}
-.menu>div{position:absolute;right:0;top:36px;z-index:4;display:grid;min-width:200px;padding:4px;background:var(--panel);border:1px solid var(--line);border-radius:6px;box-shadow:0 8px 24px #0003}
+.menu>div{position:absolute;right:0;top:36px;z-index:4;display:grid;min-width:200px;width:max-content;padding:4px;background:var(--panel);border:1px solid var(--line);border-radius:6px;box-shadow:0 8px 24px #0003}
 .menu>div button{border:0;text-align:start;background:none}.menu>div button:hover:not(:disabled){background:var(--hover)}
 
 /* ---- 審稿：三欄 ---- */
@@ -139,7 +139,7 @@ button[aria-pressed=true] code,.stage code{background:none;padding:0}.dom{color:
 
 /* ---- 審稿：評語 ---- */
 .edit{display:grid;gap:8px}.edit textarea{min-height:56px}.kinds{gap:4px}.kinds button{min-height:28px;padding:2px 8px;font-size:13px}
-.edit .split .link{min-height:0;padding:0;font-size:13px}
+.edit .split .link{flex:none;min-height:0;padding:0;font-size:13px}
 .c{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:0 8px;padding:8px 0;border-bottom:1px solid var(--line)}#list>:last-child{border-bottom:0}
 .c .num{width:18px;height:18px;margin-top:2px;border-radius:50%;background:var(--mark);color:#fff;font-size:12px;line-height:18px;text-align:center;font-weight:600}
 .c .see,.c .see:hover:not(:disabled){border:0;background:none;min-height:0;padding:0;color:inherit;text-align:start;white-space:normal;overflow-wrap:anywhere;display:block}.c .see:hover:not(:disabled){text-decoration:none;color:var(--accent)}

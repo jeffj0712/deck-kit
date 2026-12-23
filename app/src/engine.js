@@ -11,9 +11,10 @@ import { reaches, scriptsIn } from './command.js'
 import { Sources } from './sources.js'
 import { Edits } from './edits.js'
 import { Reading } from './reading.js'
+import { NAME, T, Msg, List, Key, keep, zh } from './i18n.js'
 
 const GUIDE = `
-你在桌面應用「簡報審稿台」裡執行 deck-kit 簡報流程。使用者看到的是卡片與投影片畫面，不是終端機。以下規則優先於 deck-kit skill 裡的對應說明：
+你在桌面應用「${NAME}」裡執行 deck-kit 簡報流程。使用者看到的是卡片與投影片畫面，不是終端機。以下規則優先於 deck-kit skill 裡的對應說明：
 
 - 需要使用者回答時，一律呼叫 mcp__deck__ask_questions，一次把這個階段的問題問完。不要把問題寫在一般回覆裡。使用者過去的回答都存在 .deck/qa.json，問之前先確認沒有問過。每題附上素材依據（basis）與 2 到 4 個具體的建議答案；沒有合理選項的題目可以不附。
 - 需要使用者審閱時，呼叫 mcp__deck__request_review。故事線寫完用 stage "storyline"；ghost deck 通過 check_ghostdeck.py 後用 "ghostdeck"；樣板頁用 "template"；完稿用 "final"。後兩者要給 pptx 的相對路徑。審閱時要使用者確認或選擇的事，逐題放進 questions 並附建議答案，不要寫在 note 裡；note 只放說明。建議答案中有一個和目前檔案內容相同時，把它填進 current，使用者選它就能和核准一起送出。
@@ -134,8 +135,9 @@ export class Engine extends EventEmitter {
     this.queue = []
   }
 
+  /** text：字串或 Msg。給使用者看的用 Msg，切換語言時舊紀錄也會跟著換。 */
   log(kind, text, extra) {
-    this.store.log.push({ kind, text, at: Date.now(), ...extra })
+    this.store.log.push({ kind, ...keep('text', text), at: Date.now(), ...extra })
     if (this.store.log.length > 500) this.store.log.splice(0, this.store.log.length - 500)
     this.changed()
   }
@@ -194,12 +196,12 @@ export class Engine extends EventEmitter {
           if (this.waiting) return wait('已有一項內容在等使用者處理。')
           try {
             if (a.stage === 'template' || a.stage === 'final') {
-              if (!a.pptx) throw new Error('請提供 pptx 路徑')
+              if (!a.pptx) throw Err`請提供 pptx 路徑`
               this.deck.inside(a.pptx)
             } else {
               const s = await this.deck.state()
-              if (a.stage === 'storyline' && !s.storyline) throw new Error('找不到 storyline.md')
-              if (a.stage === 'ghostdeck' && !s.pages.length) throw new Error('ghostdeck.md 沒有可以讀取的頁面，請檢查格式')
+              if (a.stage === 'storyline' && !s.storyline) throw Err`找不到 storyline.md`
+              if (a.stage === 'ghostdeck' && !s.pages.length) throw Err`ghostdeck.md 沒有可以讀取的頁面，請檢查格式`
             }
           } catch (e) { return { isError: true, content: [{ type: 'text', text: e.message }] } }
           const { results, ...rest } = a, questions = a.questions?.length ? a.questions.map(q => (q.current && !q.options?.includes(q.current) ? { ...q, current: undefined } : q)) : noteQuestions(a.note)
@@ -220,11 +222,11 @@ export class Engine extends EventEmitter {
     if (/^(Glob|Grep)$/.test(input.tool_name) && searchOutside(input.tool_name, input.tool_input || {}, this.deck.dir, this.readable())) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: '搜尋範圍在簡報資料夾以外' } }
     if (WRITE_TOOLS.has(input.tool_name) || /^(Bash|PowerShell|Skill)$/.test(input.tool_name)) {
       const r = await this.deck.gate({ ...input, hook_event_name: 'PreToolUse' })
-      if (r.deny) { this.mark(input.tool_use_id, '關卡擋下，未執行'); return deny(r.deny) }
+      if (r.deny) { this.mark(input.tool_use_id, Key`關卡擋下，未執行`); return deny(r.deny) }
       if (/^(Bash|PowerShell)$/.test(input.tool_name)) {
         this.scan()
         const check = this.isCheck(input.tool_input?.command), why = !check && this.handEdited()
-        if (why) { this.mark(input.tool_use_id, '你剛改過檔案，未執行'); return deny(why) }
+        if (why) { this.mark(input.tool_use_id, Key`你剛改過檔案，未執行`); return deny(why) }
         if (!this.commands.size) this.watch()
         this.commands.add(input.tool_use_id); if (check) this.readonly.add(input.tool_use_id)
         const c = String(input.tool_input?.command || '')
@@ -239,7 +241,7 @@ export class Engine extends EventEmitter {
   /** 使用者在這一輪手動改過 pptx 時，要告訴 AI 的話；每次修改只說一次。 */
   handEdited() {
     const l = this.edits.news(); if (!l.length) return ''
-    this.log('info', `你在 AI 執行期間改過 ${l.join('、')}，已存成一版，並請 AI 以目前的檔案為底。`)
+    this.log('info', Msg`你在 AI 執行期間改過 ${List('、', l)}，已存成一版，並請 AI 以目前的檔案為底。`)
     return `使用者剛才手動改過 ${l.join('、')}，這個指令還沒有執行。請以目前的檔案為底，只改需要改的地方，不要整份重新產生。確認腳本會讀取目前的檔案後，再重新執行。`
   }
 
@@ -259,25 +261,25 @@ export class Engine extends EventEmitter {
     if (!source && WRITE_TOOLS.has(name) && p && within(path.resolve(this.deck.dir, p), this.deck.dir)
       && !path.relative(real(this.deck.dir), real(path.resolve(this.deck.dir, p))).split(path.sep).includes('.claude')) return allow
     const shell = name === 'Bash' || name === 'PowerShell', cmd = String(input.command || '')
-    if (shell && this.isCheck(cmd)) { this.mark(toolUseID, '唯讀檢查，不需允許'); return allow }
+    if (shell && this.isCheck(cmd)) { this.mark(toolUseID, Key`唯讀檢查，不需允許`); return allow }
     const look = () => (shell ? scriptsIn(cmd, this.deck.dir, this.deck.pluginDir) : [])
     const scripts = look(), out = shell ? reaches(cmd, scripts, this.deck.dir, [this.deck.pluginDir, ...(this.toolDirs || [])]) : { paths: [], net: '' }
-    if (shell && this.autoRun && !out.paths.length && !out.net) { this.mark(toolUseID, '自動允許'); return allow }
+    if (shell && this.autoRun && !out.paths.length && !out.net) { this.mark(toolUseID, Key`自動允許`); return allow }
     const away = far ? [far] : shell ? out.paths : p ? [path.resolve(this.deck.dir, p)] : []
     if (!source && !out.net && away.length && away.every(x => isSystemTemp(x) && !within(x, this.deck.dir)) && this.redirect(`${name}:${shell ? cmd : p || far}`)) {
-      this.mark(toolUseID, `改用簡報資料夾內的 ${SCRATCH}，未執行`); if (shell) this.finished(toolUseID)
+      this.mark(toolUseID, Msg`改用簡報資料夾內的 ${SCRATCH}，未執行`); if (shell) this.finished(toolUseID)
       return { behavior: 'deny', message: `沒有執行：${away.join('、')} 在簡報資料夾以外。臨時程式與中間檔請放在 ${SCRATCH}/，需要的檔案在那裡重新產生，再執行一次。只有使用者指定要用這個位置的檔案時，才原樣再試一次，系統會詢問使用者。` }
     }
     const id = randomUUID()
     return new Promise(resolve => {
       const done = (ok, all) => {
         if (!this.permissions.delete(id)) return
-        if (!ok) { this.mark(toolUseID, '你不允許，未執行'); this.denied = input.description || (shell ? cmd.slice(0, 80) : `${name} ${p || ''}`) }
-        else this.mark(toolUseID, '你已允許')
+        if (!ok) { this.mark(toolUseID, Key`你不允許，未執行`); this.denied = input.description || (shell ? cmd.slice(0, 80) : `${name} ${p || ''}`) }
+        else this.mark(toolUseID, Key`你已允許`)
         this.scan(); this.asking.delete(toolUseID)
         const edited = ok && shell ? this.handEdited() : ''
         const same = !ok || (!edited && JSON.stringify(look()) === JSON.stringify(scripts))
-        if (!same) this.mark(toolUseID, edited ? '你剛改過檔案，未執行' : '腳本內容有變更，未執行')
+        if (!same) this.mark(toolUseID, edited ? Key`你剛改過檔案，未執行` : Key`腳本內容有變更，未執行`)
         if (ok && same && all && shell) this.autoRun = true
         if (shell && !(ok && same)) this.finished(toolUseID) // 沒有執行
         else if (shell && this.commands.size <= 1) this.watch() // 等待同意期間使用者可能自己動過檔案
@@ -314,10 +316,10 @@ export class Engine extends EventEmitter {
     try {
       const now = this.deck.times()
       edited = Object.keys(now).filter(n => seen[n] && seen[n] !== now[n])
-      const { saved, failed } = this.versions.saveAll(n => edited.includes(n) ? '你手動修改' : '原有檔案')
-      for (const [n, v] of saved) if (edited.includes(n)) this.log('info', `你改過 ${n}，已存成第 ${v} 版`)
-      if (failed.length) this.log('error', '無法存下版本：' + failed.join('；'))
-    } catch (e) { this.log('error', '無法存下版本：' + e.message) }
+      const { saved, failed } = this.versions.saveAll(n => edited.includes(n) ? Msg`你手動修改` : Msg`原有檔案`)
+      for (const [n, v] of saved) if (edited.includes(n)) this.log('info', Msg`你改過 ${n}，已存成第 ${v} 版`)
+      if (failed.length) this.log('error', Msg`無法存下版本：${List('；', failed)}`)
+    } catch (e) { this.log('error', Msg`無法存下版本：${e}`) }
     const direct = this.store.direct || [], all = [direct.length && `使用者在審稿畫面直接改了這些句子，請以改過的文字為準：\n${direct.map(d => `- ${d.where}：「${d.old}」改成「${d.text}」`).join('\n')}`]
     edited = edited.filter(n => !direct.some(d => d.file === n))
     if (edited.length) all.push((edited.some(n => /_製作版\.pptx$/i.test(n)) ? '使用者改過製作版。請先把其中的修改帶回工作檔，再處理以下內容。' : '') + `使用者在上一輪之後手動改過或還原了：${edited.join('、')}。請以目前的檔案為底修改，不要重新產生而蓋掉這些內容。`)
@@ -330,7 +332,7 @@ export class Engine extends EventEmitter {
    */
   watch() {
     if (this.deck.approved()) { this.base = null; return }
-    try { this.versions.saveAll('執行指令前', { pptxOnly: true }); this.base = this.deck.pptxFiles() } catch (e) { this.base = null; this.log('error', '無法檢查 pptx 是否經過核准：' + e.message) }
+    try { this.versions.saveAll(Msg`執行指令前`, { pptxOnly: true }); this.base = this.deck.pptxFiles() } catch (e) { this.base = null; this.log('error', Msg`無法檢查 pptx 是否經過核准：${e}`) }
   }
   /** move 為 false 時分不清是不是使用者放的，只提醒。原有的檔案一律不動，由使用者決定要不要還原。 */
   guard(move) {
@@ -340,29 +342,29 @@ export class Engine extends EventEmitter {
       const alerts = [...added.map(n => ({ kind: move ? 'moved' : 'unsure', name: n, to: move ? this.deck.setAside(n) : undefined })), ...changed.map(n => ({ kind: 'changed', name: n, n: index[n]?.at(-1)?.n }))]
       this.base = this.deck.pptxFiles()
       if (alerts.length) this.store.alerts = [...(this.store.alerts || []).filter(a => !alerts.some(x => x.name === a.name && x.kind === a.kind && a.kind !== 'moved')), ...alerts.map(a => ({ id: randomUUID(), ...a }))]
-      for (const a of alerts) this.log('error', { moved: `${a.name} 在 ghost deck 核准前由指令產生，已先移到 .deck/未核准。`, changed: `${a.name} 在 ghost deck 核准前，於指令執行期間被改寫。檔案沒有移動。`, unsure: `ghost deck 還沒核准，資料夾裡出現了 ${a.name}。檔案沒有移動。` }[a.kind])
+      for (const a of alerts) this.log('error', { moved: Msg`${a.name} 在 ghost deck 核准前由指令產生，已先移到 .deck/未核准。`, changed: Msg`${a.name} 在 ghost deck 核准前，於指令執行期間被改寫。檔案沒有移動。`, unsure: Msg`ghost deck 還沒核准，資料夾裡出現了 ${a.name}。檔案沒有移動。` }[a.kind])
       return alerts
-    } catch (e) { this.log('error', '無法檢查 pptx 是否經過核准：' + e.message); return [] }
+    } catch (e) { this.log('error', Msg`無法檢查 pptx 是否經過核准：${e}`); return [] }
   }
   /** 新的 Word、Excel 與舊 pptx 先轉成文字，並告訴 AI 放在哪裡。 */
   async read(content) {
     try {
       const { done, failed } = await this.reading.update(() => this.stopped)
-      if (done.length) this.log('info', `已把素材轉成文字供 AI 閱讀：${done.join('、')}`)
-      for (const n of failed) this.log('error', `「${n}」沒有轉成文字：${this.store.texts[n].error}`)
+      if (done.length) this.log('info', Msg`已把素材轉成文字供 AI 閱讀：${List('、', done)}`)
+      for (const n of failed) this.log('error', Msg`「${n}」沒有轉成文字：${this.store.texts[n].error_m || this.store.texts[n].error}`)
       return addText(content, this.reading.note())
-    } catch (e) { this.log('error', '無法讀取素材：' + e.message); return content }
+    } catch (e) { this.log('error', Msg`無法讀取素材：${e}`); return content }
   }
   /** 在對話紀錄標出這個動作的結果。 */
   mark(id, state, failed) {
     if (!id) return
-    const l = this.store.log.findLast(x => x.id === id), v = { state: state ?? l?.state ?? this.marks.get(id)?.state, failed: failed || undefined }
+    const l = this.store.log.findLast(x => x.id === id), was = l || this.marks.get(id), v = { ...(state ? { state_m: undefined, ...keep('state', state) } : { state: was?.state, state_m: was?.state_m }), failed: failed || undefined }
     if (l) Object.assign(l, v); else this.marks.set(id, v)
   }
   /** 工具的結果。檢查腳本有提醒時也以 1 結束，不算執行失敗。 */
   result(b) {
     const l = this.store.log.findLast(x => x.id === b.tool_use_id), text = typeof b.content === 'string' ? b.content : (b.content || []).map(c => c.text || '').join('\n')
-    if (l?.check) { const found = foundIssues(text, b.is_error); Object.assign(l, { result: text.replace(/^Exit code \d+\n/, '').slice(0, LIMIT) }); if (!b.is_error || found) { l.state = found ? '檢查完成，有提醒' : '檢查完成'; b.is_error = false } }
+    if (l?.check) { const found = foundIssues(text, b.is_error); Object.assign(l, { result: text.replace(/^Exit code \d+\n/, '').slice(0, LIMIT) }); if (!b.is_error || found) { l.state_m = undefined; l.state = found ? Key`檢查完成，有提醒` : Key`檢查完成`; b.is_error = false } }
     if (b.is_error && !/未執行/.test(l?.state)) this.mark(b.tool_use_id, undefined, true)
     this.finished(b.tool_use_id)
   }
@@ -392,14 +394,14 @@ export class Engine extends EventEmitter {
     this.store.halt = null; this.store.active = { back, again, tip }
     if (shown) this.log('user', shown); else this.changed()
     content = this.keepEdits(content)
-    try { this.sources.begin(this.legacySources()) } catch (e) { this.log('error', '無法備份素材：' + e.message) }
+    try { this.sources.begin(this.legacySources()) } catch (e) { this.log('error', Msg`無法備份素材：${e}`) }
     if (this.store.pending) content = addText(content, `（畫面上的「${this.store.pending.title || '審閱'}」還在等使用者處理，這則訊息不是它的回答。內容不需要更動時，不必重新提問或送審。）`)
-    try { this.scratch() } catch (e) { this.log('error', '無法準備臨時資料夾：' + e.message) }
+    try { this.scratch() } catch (e) { this.log('error', Msg`無法準備臨時資料夾：${e}`) }
     this.redirected.clear()
     if (this.store.moved) { content = addText(content, `（簡報資料夾已改為「${this.store.moved}」本身，目前工作目錄就是它，檔案路徑不要再加「${this.store.moved}/」。${this.store.parent ? `上一層「${this.store.parent}」的素材可以用 Read、Glob、Grep 讀取，不要寫入。` : ''}）`); this.store.moved = '' }
     if ((this.store.approval || this.store.adopted) && !this.deck.approved() && this.store.pending?.stage !== 'ghostdeck') content = addText(content, '（ghost deck 目前沒有有效的核准，核准已失效或不是在這個應用按下的，pptx 目前不能修改。要動 pptx 之前，請先呼叫 request_review，stage 用 "ghostdeck"，請使用者重新核准。）')
     this.base = null; this.commands.clear(); this.asking.clear(); this.readonly.clear(); this.background = false
-    try { this.edits.begin(); this.scan() } catch (e) { this.log('error', '無法留意 pptx 的變動：' + e.message) }
+    try { this.edits.begin(); this.scan() } catch (e) { this.log('error', Msg`無法留意 pptx 的變動：${e}`) }
     const eye = setInterval(() => this.scan(), 250)
     this.abort = new AbortController()
     content = await this.read(content)
@@ -412,7 +414,7 @@ export class Engine extends EventEmitter {
     let sawResult = false, touched = false, fault = null // fault：這一輪失敗的原因，只報一次
     const fail = x => { fault ||= {}; for (const k of ['status', 'error', 'text']) if (x[k] != null && x[k] !== '') fault[k] ??= x[k] }
     try {
-      if (this.stopped) throw new Error('已停止')
+      if (this.stopped) throw Err`已停止`
       const q = query({
         prompt: input,
         options: {
@@ -435,9 +437,9 @@ export class Engine extends EventEmitter {
       for await (const m of q) {
         if (m.type === 'system' && m.subtype === 'init') {
           this.store.sessionId = m.session_id
-          if (!m.plugins?.some(p => p.name === 'deck-kit')) throw new Error('deck-kit 沒有載入，為避免關卡失效已停止。')
+          if (!m.plugins?.some(p => p.name === 'deck-kit')) throw Err`deck-kit 沒有載入，為避免關卡失效已停止。`
         } else if (m.type === 'system' && m.subtype === 'api_retry') {
-          this.retry = { attempt: m.attempt, max: m.max_retries, why: explain({ status: m.error_status, error: m.error }).title }
+          this.retry = { attempt: m.attempt, max: m.max_retries, ...(({ title, title_m }) => ({ why: title, why_m: title_m }))(explain({ status: m.error_status, error: m.error })) }
           // 金鑰或權限有問題時，重試不會成功
           if ([401, 403].includes(m.error_status)) { fail({ status: m.error_status, error: m.error }); this.abort.abort() }
           this.emit('change')
@@ -458,7 +460,7 @@ export class Engine extends EventEmitter {
           finish()
         }
       }
-      if (!sawResult) fail({ text: 'AI 沒有完成這一輪就結束了。' })
+      if (!sawResult) fail({ text: Key`AI 沒有完成這一輪就結束了。` })
     } catch (e) {
       if (!(fault && this.abort.signal.aborted)) fail({ text: e.message }) // 自己中止的連線，原因已經記下
     } finally {
@@ -469,7 +471,7 @@ export class Engine extends EventEmitter {
       this.scan(); clearInterval(eye); await this.checkEdits()
       try {
         const { failed } = this.versions.saveAll(roundLabel(shown), { notes })
-        if (failed.length) this.log('error', '無法存下版本：' + failed.join('；'))
+        if (failed.length) this.log('error', Msg`無法存下版本：${List('；', failed)}`)
         if (touched) { this.store.direct = []; this.reading.told() }
         if (touched) this.store.pptxSeen = this.deck.times() // 沒處理到的那一輪，手動修改的提醒下次還要再說
         for (const n of this.edits.news()) (this.store.pptxSeen ||= {})[n] = -1 // 這一輪改過、還沒告訴 AI 的，下次再說
@@ -480,9 +482,9 @@ export class Engine extends EventEmitter {
       const pending = this.store.pending, rest = leftover(back, touched, pending)
       if (!touched) this.rollback(tip)
       let halt = null
-      if (this.stopped) { this.log('info', '已停止。'); if (!pending) halt = { kind: 'stopped', title: '已停止，流程暫停在這裡。' } } else if (fault) { halt = { kind: 'error', ...explain(fault) }; this.log('error', halt.title + (halt.detail ? `\n${halt.detail}` : '')) } else if (final && !pending) this.store.done = true
-      else if (!pending && this.denied) halt = { kind: 'denied', title: `你不允許「${this.denied}」，流程暫停在這裡。`, what: this.denied }
-      else if (!pending && !this.store.done) halt = { kind: 'idle', title: 'AI 已回覆，但沒有提出下一步。' }
+      if (this.stopped) { this.log('info', Msg`已停止。`); if (!pending) halt = { kind: 'stopped', ...keep('title', Msg`已停止，流程暫停在這裡。`) } } else if (fault) { halt = { kind: 'error', ...explain(fault) }; this.log('error', List('\n', [halt.title_m, halt.detail && { k: halt.detail }])) } else if (final && !pending) this.store.done = true
+      else if (!pending && this.denied) halt = { kind: 'denied', ...keep('title', Msg`你不允許「${this.denied}」，流程暫停在這裡。`), what: this.denied }
+      else if (!pending && !this.store.done) halt = { kind: 'idle', ...keep('title', Msg`AI 已回覆，但沒有提出下一步。`) }
       if (halt) this.store.halt = { ...halt, back: rest, again: touched || ['denied', 'idle'].includes(halt.kind) ? null : again, final: final || undefined }
       if (fault && !this.stopped) this.returnQueue() // 接著送也會失敗，先還給使用者
       this.changed()
@@ -500,11 +502,11 @@ export class Engine extends EventEmitter {
   async checkEdits() {
     try {
       const { lost, kept } = await this.edits.finish()
-      for (const [n, v] of kept) this.log('info', `AI 執行期間 ${n} 另有變動，已存成第 ${v} 版。`)
+      for (const [n, v] of kept) this.log('info', Msg`AI 執行期間 ${n} 另有變動，已存成第 ${v} 版。`)
       if (!lost.length) return
       this.store.alerts = [...(this.store.alerts || []), ...lost.map(x => ({ id: randomUUID(), kind: 'overwritten', ...x }))]
-      for (const x of lost) this.log('error', `${x.name} 在 AI 執行期間${x.sure ? '有你的手動修改' : '有變動，可能是你的手動修改'}，後來被蓋掉。已存成第 ${x.n} 版：\n${x.texts.map(t => `P${t.page} ${t.text}`).join('\n')}`)
-    } catch (e) { this.log('error', '無法檢查執行期間的手動修改，請自行比對版本紀錄：' + e.message) }
+      for (const x of lost) this.log('error', Msg`${x.name} 在 AI 執行期間${x.sure ? Msg`有你的手動修改` : Msg`有變動，可能是你的手動修改`}，後來被蓋掉。已存成第 ${x.n} 版：\n${x.texts.map(t => `P${t.page} ${t.text}`).join('\n')}`)
+    } catch (e) { this.log('error', Msg`無法檢查執行期間的手動修改，請自行比對版本紀錄：${e}`) }
   }
   /** 這一輪有素材被改寫或刪除時提醒，由使用者決定要不要還原。 */
   checkSources() {
@@ -512,7 +514,7 @@ export class Engine extends EventEmitter {
       const bad = this.sources.end(); if (!bad.length) return
       const old = (this.store.alerts || []).filter(a => !(a.kind === 'source' && bad.some(b => b.name === a.name)))
       this.store.alerts = [...old, ...bad.map(b => ({ id: randomUUID(), kind: 'source', ...b }))]
-      this.log('error', `素材在 AI 執行期間有變更：${bad.map(b => b.name + (b.gone ? '（已不在原位置）' : '')).join('、')}。`)
+      this.log('error', Msg`素材在 AI 執行期間有變更：${List('、', bad.map(b => b.name + (b.gone ? Msg`（已不在原位置）` : '')))}。`)
     } catch { /* 資料夾讀不到時略過 */ }
   }
 
@@ -522,16 +524,16 @@ export class Engine extends EventEmitter {
   /** 從中斷的地方繼續。AI 還沒有收到的訊息重新送出，否則請它接著做。 */
   resume() {
     const h = this.store.halt; if (!h || this.running) return
-    if (h.again) return this.send(h.again.content, `重試：${String(h.again.shown || '').split('\n')[0]}`, { ...h.again, back: h.back, retry: true })
+    if (h.again) return this.send(h.again.content, Msg`重試：${firstLine(h.again.shown)}`, { ...h.again, back: h.back, retry: true })
     const why = { denied: `使用者剛才不同意執行「${h.what}」。請說明為什麼需要，或改用其他方式。`, idle: '', error: '上一輪因為連線問題中斷。', stopped: '上一輪被使用者停止。', crashed: '上一輪執行到一半，應用就關閉了。' }[h.kind] || ''
-    return this.send(why + '請先確認目前的檔案狀態，再從中斷的地方繼續流程。需要使用者回答或審閱時，照規則呼叫工具。', '繼續', { back: h.back?.pending ? { pending: h.back.pending } : null, final: h.final, retry: true })
+    return this.send(why + '請先確認目前的檔案狀態，再從中斷的地方繼續流程。需要使用者回答或審閱時，照規則呼叫工具。', Msg`繼續`, { back: h.back?.pending ? { pending: h.back.pending } : null, final: h.final, retry: true })
   }
 
   /** 結束暫停。沒有處理到的評語、回答與待審項目先還給使用者。 */
   release() {
     const h = this.store.halt; if (!h || this.running) return
     this.store.halt = null
-    if (h.back) this.emit('returned', [h.back], '這些內容沒有送到 AI')
+    if (h.back) this.emit('returned', [h.back], Msg`這些內容沒有送到 AI`)
   }
 
   /** AI 對話紀錄目前的最後一筆。沒處理到的訊息不能留在對話裡，之後從這裡接續。 */
@@ -571,30 +573,36 @@ export function leftover(back, touched, pending) {
   return back?.pending && !back.agreed && !pending ? { pending: back.pending, ...(back.answers ? { given: back.answers } : {}) } : null
 }
 
+/** 訊息的第一行。 */
+export const firstLine = x => (!x ? '' : typeof x === 'string' ? x.trim().split('\n')[0] : x.j !== undefined ? firstLine(x.a[0]) : { ...x, k: x.k.split('\n')[0] })
+
 /** 版本紀錄的說明：這一輪 AI 依據什麼修改。 */
 export function roundLabel(shown) {
-  const t = String(shown || ''), n = /送出 (\d+) 則評語/.exec(t)?.[1], by = []
-  if (/^同意|^核准/.test(t)) return 'AI：' + t.split('\n')[0]
-  if (/^使用者對這次審閱的回答|^已回答/.test(t)) by.push('你的回答')
-  if (n) by.push(`${n} 則評語`)
-  return by.length ? `依${by.join('、')}修改` : 'AI：' + (t.trim().split('\n')[0] || '修改').slice(0, 40)
+  const t = zh(shown), n = /送出 (\d+) 則評語/.exec(t)?.[1], by = []
+  if (/^同意|^核准/.test(t)) return Msg`AI：${firstLine(shown)}`
+  if (/^使用者對這次審閱的回答|^已回答/.test(t)) by.push(Msg`你的回答`)
+  if (n) by.push(Msg`${n} 則評語`)
+  if (by.length) return Msg`依${List('、', by)}修改`
+  const f = firstLine(shown); return Msg`AI：${!zh(f) ? Msg`修改` : typeof f === 'string' ? f.slice(0, 40) : f}`
 }
 
 const LIMIT = 8000
 /** 對話紀錄裡可以展開的內容：完整指令、檔案位置或搜尋條件。 */
 function detailOf(b, dir) {
   const i = b.input || {}, t = /^(Bash|PowerShell)$/.test(b.name) ? String(i.command || '') : i.file_path ? path.resolve(dir, i.file_path) : [i.pattern, i.path, i.glob].filter(Boolean).join('\n')
-  return t.length > LIMIT ? t.slice(0, LIMIT) + `\n（指令共 ${t.length.toLocaleString()} 字，紀錄只保留前 ${LIMIT.toLocaleString()} 字）` : t || undefined
+  return t.length > LIMIT ? t.slice(0, LIMIT) + '\n' + T`（指令共 ${t.length.toLocaleString()} 字，紀錄只保留前 ${LIMIT.toLocaleString()} 字）` : t || undefined
 }
 
 function describe(b, dir) {
   const i = b.input || {}, f = i.file_path ? path.relative(dir, i.file_path) || i.file_path : ''
-  const n = { Read: '讀取', Write: '寫入', Edit: '修改' }[b.name]
-  if (n) return `${n} ${f.startsWith('..') ? path.basename(f) : f}`
-  if (b.name === 'Bash') return i.description || '執行指令：' + String(i.command).slice(0, 120)
-  if (b.name === 'Agent') return '請審稿者檢查：' + (i.description || '')
-  if (b.name === 'Skill') return '載入流程 ' + (i.skill || '')
-  return { Glob: '搜尋檔案', Grep: '搜尋內容', TodoWrite: '更新工作清單' }[b.name] || b.name
+  const name = f.startsWith('..') ? path.basename(f) : f
+  if (b.name === 'Read') return Msg`讀取 ${name}`
+  if (b.name === 'Write') return Msg`寫入 ${name}`
+  if (b.name === 'Edit') return Msg`修改 ${name}`
+  if (b.name === 'Bash') return i.description || Msg`執行指令：${String(i.command).slice(0, 120)}`
+  if (b.name === 'Agent') return Msg`請審稿者檢查：${i.description || ''}`
+  if (b.name === 'Skill') return Msg`載入流程 ${i.skill || ''}`
+  return { Glob: Msg`搜尋檔案`, Grep: Msg`搜尋內容`, TodoWrite: Msg`更新工作清單` }[b.name] || b.name
 }
 
 // ---- 把畫面上的操作轉成給 AI 的訊息 ----
@@ -610,23 +618,36 @@ export function answerText(a) {
 /** 把 API 的錯誤換成使用者看得懂的說明。action 為 settings 時，要到連線設定處理。 */
 export function explain({ status, error, text = '' }) {
   status ||= +(/\b(?:API Error:?|status(?: code)?)\s*:?\s*(\d{3})\b/i.exec(text)?.[1] || 0)
-  const detail = String(text).trim().slice(0, 300), r = (title, action) => ({ title, detail, action })
-  if ([401, 403].includes(status) || /authentication_failed|oauth_org|account_on_hold|verification_required/.test(error)) return r(`金鑰被拒絕${status ? `（狀態 ${status}）` : ''}。請到「設定」確認金鑰，或向公司確認權限。`, 'settings')
-  if (error === 'model_not_found' || status === 404) return r('端點找不到這個模型。請到「設定」確認模型名稱與網址。', 'settings')
-  if (error === 'billing_error') return r('帳戶額度不足，請確認用量或付款設定。')
-  if (error === 'rate_limit' || status === 429) return r('目前達到用量上限，請稍後再試。')
-  if (/No conversation found/i.test(text)) return r('找不到先前的 AI 對話。按「重試」會依資料夾裡的檔案接續。')
-  if (/prompt is too long|context (?:window|length)|too many tokens/i.test(text)) return r('對話內容太長，AI 無法一次處理。')
-  if (status >= 500 || /overloaded|server_error/.test(error)) return r(`AI 端點暫時異常${status ? `（狀態 ${status}）` : ''}，請稍後再試。`)
-  if (error === 'invalid_request' || status === 400) return r('端點不接受這個請求，請確認模型名稱與端點是否支援 Claude 格式。', 'settings')
-  if (/ENOTFOUND|ECONN|ETIMEDOUT|fetch failed|connection error|network|certificate|unable to connect/i.test(text) || (error && !status)) return r('連不到 AI 端點，請確認網路、VPN 與網址。', 'settings')
-  return r('這一輪沒有完成。')
+  const detail = String(text).trim().slice(0, 300), r = (title, action) => ({ ...keep('title', title), detail, action })
+  if ([401, 403].includes(status) || /authentication_failed|oauth_org|account_on_hold|verification_required/.test(error)) return r(Msg`金鑰被拒絕${status ? Msg`（狀態 ${status}）` : ''}。請到「設定」確認金鑰，或向公司確認權限。`, 'settings')
+  if (error === 'model_not_found' || status === 404) return r(Msg`端點找不到這個模型。請到「設定」確認模型名稱與網址。`, 'settings')
+  if (error === 'billing_error') return r(Msg`帳戶額度不足，請確認用量或付款設定。`)
+  if (error === 'rate_limit' || status === 429) return r(Msg`目前達到用量上限，請稍後再試。`)
+  if (/No conversation found/i.test(text)) return r(Msg`找不到先前的 AI 對話。按「重試」會依資料夾裡的檔案接續。`)
+  if (/prompt is too long|context (?:window|length)|too many tokens/i.test(text)) return r(Msg`對話內容太長，AI 無法一次處理。`)
+  if (status >= 500 || /overloaded|server_error/.test(error)) return r(Msg`AI 端點暫時異常${status ? Msg`（狀態 ${status}）` : ''}，請稍後再試。`)
+  if (error === 'invalid_request' || status === 400) return r(Msg`端點不接受這個請求，請確認模型名稱與端點是否支援 Claude 格式。`, 'settings')
+  if (/ENOTFOUND|ECONN|ETIMEDOUT|fetch failed|connection error|network|certificate|unable to connect/i.test(text) || (error && !status)) return r(Msg`連不到 AI 端點，請確認網路、VPN 與網址。`, 'settings')
+  return r(Msg`這一輪沒有完成。`)
 }
 
 export function answersMessage(pending, answers) {
   const extra = answerText(answers[REPLY])
   const lines = pending.questions.map((q, n) => `${n + 1}. [${q.id}] ${q.question}\n   答：${answerText(answers[q.id]) || '（沒有回答，請標為待補）'}`)
   return `使用者已回答「${pending.title}」：\n\n${lines.join('\n')}` + (extra ? `\n補充說明：${extra}` : '')
+}
+
+// 對話紀錄上顯示的回答。內容和送給 AI 的相同，但可以換語言
+const todo = Msg`待補`
+export function answerShown(a) {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) return answerText(a)
+  const p = (a.p || []).length ? List('、', a.p.map(x => (x === '待補' ? todo : x))) : '', t = String(a.t || '').trim()
+  return p && t ? Msg`選擇：${p}。補充：${t}` : p || t
+}
+export function repliesShown(pending, answers) {
+  const qs = pending.questions || [], got = qs.filter(q => answerText(answers[q.id])).length, ask = pending.type === 'questions', extra = answerShown(answers[REPLY])
+  const head = !ask ? Msg`使用者對這次審閱的回答：` : got < qs.length ? Msg`已回答「${pending.title}」${got} 題，${qs.length - got} 題標為待補` : Msg`已回答「${pending.title}」${got} 題`
+  return List('\n', [head, ...qs.map((q, n) => Msg`${n + 1}. ${q.question}\n   答：${answerShown(answers[q.id]) || (ask ? todo : Msg`（沒有回答）`)}`), extra && Msg`補充說明：${extra}`])
 }
 
 /** AI 仍把問題寫在說明裡時，把有編號的問句抽成題目，讓使用者可以逐題回答。 */

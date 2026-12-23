@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process'
 import { Delivery } from '../src/delivery.js'
 import { mock } from './mock-api.js'
 import { Deck, decksInside, rebase } from '../src/deck.js'
+import { zh } from '../src/i18n.js'
 import { Engine, answersMessage, commentsMessage, isCheckScript, isRenderOutput, noteQuestions, reviewReply, roundLabel, searchOutside } from '../src/engine.js'
 import { reaches, scriptsIn } from '../src/command.js'
 import { Sources } from '../src/sources.js'
@@ -173,8 +174,8 @@ test('版本紀錄：有變更才存、限制數量、保留同意過的版本�
   assert.deepEqual(l.slice(0, 2).map(x => [x.n, x.label]), [[16, '還原自第 1 版'], [15, '還原前的內容']])
   assert.equal(fs.readFileSync(path.join(dir, l[1].path), 'utf8'), '未存')
   assert.throws(() => v.restore('a.pptx', 3), /找不到/)
-  assert.equal(roundLabel('使用者對這次審閱的回答：\n1. 甲\n\n送出 2 則評語（a.pptx）\n1. P1'), '依你的回答、2 則評語修改')
-  assert.equal(roundLabel('同意樣板頁\n\n使用者對這次審閱的回答：'), 'AI：同意樣板頁'); assert.equal(roundLabel(), 'AI：修改')
+  assert.equal(zh(roundLabel('使用者對這次審閱的回答：\n1. 甲\n\n送出 2 則評語（a.pptx）\n1. P1')), '依你的回答、2 則評語修改')
+  assert.equal(zh(roundLabel('同意樣板頁\n\n使用者對這次審閱的回答：')), 'AI：同意樣板頁'); assert.equal(zh(roundLabel()), 'AI：修改')
 })
 
 test('問答紀錄會全部留存，舊版的問答可以從對話紀錄找回', async t => {

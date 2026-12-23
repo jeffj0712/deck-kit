@@ -2,6 +2,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
+import { Msg, keep } from './i18n.js'
 
 const EXT = /\.pptx$/i
 export const TAGS = /_(製作版|發布版|AI初稿)\.pptx$/i
@@ -35,12 +36,12 @@ export class Delivery {
         Object.assign(next, r.same ? { state: 'ok', made: o, issues: r.issues } : { state: 'edited', issues: (await this.deck.scan(out)).issues })
       } else if (has && !force && o !== old.made) Object.assign(next, { state: 'stale', src: old.src || '-', issues: (await this.deck.scan(out)).issues })
       else {
-        if (has && !out.includes('/')) this.versions.save(out, '重新產生前的製作版')
-        fs.copyFileSync(tmp, this.full(out)); this.own(out, '由應用產生的製作版')
+        if (has && !out.includes('/')) this.versions.save(out, Msg`重新產生前的製作版`)
+        fs.copyFileSync(tmp, this.full(out)); this.own(out, Msg`由應用產生的製作版`)
         Object.assign(next, { state: 'ok', made: this.hash(out), issues: r.issues })
       }
       this.store.delivery = { ...next, key: this.key() }
-    } catch (e) { this.store.delivery = { ...old, path: out, state: 'failed', error: e.message, issues: old.issues || [], key: this.key() } } finally { fs.rmSync(box, { recursive: true, force: true }) }
+    } catch (e) { this.store.delivery = { ...old, path: out, state: 'failed', ...keep('error', e), issues: old.issues || [], key: this.key() } } finally { fs.rmSync(box, { recursive: true, force: true }) }
   }
   /** 使用者決定沿用自己改過的製作版，不採用之後的完稿。 */
   keep() { const d = this.store.delivery; if (d?.state === 'stale') Object.assign(d, { state: 'edited', src: this.hash(this.store.final) }) }
@@ -49,7 +50,7 @@ export class Delivery {
   /** 完稿內容另存一份 AI 初稿，供日後比對使用者改了什麼。 */
   draft(src) {
     const to = src.replace(EXT, '_AI初稿.pptx'); this.deck.inside(src)
-    fs.copyFileSync(this.full(src), this.full(to)); this.own(to, 'AI 初稿')
+    fs.copyFileSync(this.full(src), this.full(to)); this.own(to, Msg`AI 初稿`)
   }
   /** 應用自己寫的檔案存成一版，下一輪不會被當成使用者的手動修改。 */
   own(rel, label) { if (rel.includes('/')) return; this.versions.save(rel, label); (this.store.pptxSeen ||= {})[rel] = this.time(rel) }

@@ -2,6 +2,7 @@
 import fs from 'node:fs'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
+import { Msg, keep } from './i18n.js'
 
 const sha = b => createHash('sha256').update(b).digest('hex')
 /** pptx 是 zip，結尾記錄還沒寫完時先不讀。 */
@@ -33,7 +34,7 @@ export class Edits {
         const isNew = !(name in this.seen), hash = sha(data); this.seen[name] = t
         if (this.last(name)?.hash === hash) continue
         if (run) { this.list.push({ name, hash, run, file: this.versions.hold(name, data) }); continue }
-        const last = this.last(name), v = this.versions.save(name, '你在 AI 執行期間的修改', null, last?.n); if (!v || isNew) continue
+        const last = this.last(name), v = this.versions.save(name, Msg`你在 AI 執行期間的修改`, null, last?.n); if (!v || isNew) continue
         if (v.n === last?.n) this.list.splice(this.list.indexOf(last), 1)
         this.versions.pin(name, v.n); this.list.push({ name, hash, n: v.n, file: path.join(this.versions.dir, v.file) }); this.told.add(name)
       } catch { /* 檔案正在寫入，下次再讀 */ }
@@ -60,7 +61,7 @@ export class Edits {
           // 一個指令只留下一種內容，就是指令寫的。同時出現兩種以上，或檔案屬性顯示剛由 PowerPoint 存檔，才可能是使用者改的
           const mixed = x.run === 'background' || new Set(l.filter(y => y.run === x.run).map(y => y.hash)).size > 1, office = me.modified !== prev.modified && Date.parse(me.modified.slice(0, 19).replace(' ', 'T') + 'Z') >= this.at - 60000
           if (!sure && !office && !(mixed && texts.length)) continue
-          const n = x.n || this.versions.adopt(name, x.file, '執行期間的內容，可能有你的修改')
+          const n = x.n || this.versions.adopt(name, x.file, Msg`執行期間的內容，可能有你的修改`)
           if (texts.length) out.lost.push({ name, n, sure, texts }); else out.kept.push([name, n])
         }
       }
@@ -76,9 +77,9 @@ export function gone(prev, me, end) {
   const boxes = (d, t) => all(d).filter(x => x[0] === t && x[1]).map(x => x[1])
   me.slides.forEach((s, i) => s.forEach(x => {
     if (!P.has(x[0])) { if (!E.has(x[0])) out.push({ page: i + 1, text: x[0].slice(0, 80) }) } // 新寫的字不見了
-    else if (x[1] && !PB.has(key(x)) && !EB.has(key(x)) && boxes(prev, x[0]).some(b => boxes(end, x[0]).includes(b))) out.push({ page: i + 1, text: `「${x[0].slice(0, 40)}」的位置或大小` }) // 移動後又回到原位
+    else if (x[1] && !PB.has(key(x)) && !EB.has(key(x)) && boxes(prev, x[0]).some(b => boxes(end, x[0]).includes(b))) out.push({ page: i + 1, ...keep('text', Msg`「${x[0].slice(0, 40)}」的位置或大小`) }) // 移動後又回到原位
   }))
   const told = new Set(out.map(x => x.page)) // 同一頁已經列出新寫的字，就不再列被取代的舊字
-  prev.slides.forEach((s, i) => s.forEach(x => { if (!told.has(i + 1) && !M.has(x[0]) && E.has(x[0])) out.push({ page: i + 1, text: `刪掉的「${x[0].slice(0, 40)}」又出現` }) }))
+  prev.slides.forEach((s, i) => s.forEach(x => { if (!told.has(i + 1) && !M.has(x[0]) && E.has(x[0])) out.push({ page: i + 1, ...keep('text', Msg`刪掉的「${x[0].slice(0, 40)}」又出現`) }) }))
   return out.filter((x, i) => out.findIndex(y => y.page === x.page && y.text === x.text) === i).slice(0, 20)
 }
