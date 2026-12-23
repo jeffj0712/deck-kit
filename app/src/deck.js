@@ -42,6 +42,37 @@ function ghostLine(lines, page, point) {
   return -1
 }
 
+/**
+ * 簡報在子資料夾裡（VS Code 版常見：專案資料夾裡有 deck_xxx/）時，回傳那些子資料夾的相對路徑，最多往下兩層。
+ * 資料夾本身就有 brief、故事線或 ghost deck 時回傳空陣列。
+ */
+export function decksInside(dir) {
+  const own = d => ['brief.md', 'ghostdeck.md'].some(n => fs.existsSync(path.join(d, n))), out = []
+  if (own(dir) || fs.existsSync(path.join(dir, 'storyline.md'))) return out
+  const walk = (sub, depth) => {
+    let l; try { l = fs.readdirSync(path.join(dir, sub), { withFileTypes: true }) } catch { return }
+    for (const e of l) if (e.isDirectory() && !e.name.startsWith('.') && !['node_modules', '舊版'].includes(e.name) && out.length < 20) {
+      const rel = path.join(sub, e.name)
+      if (own(path.join(dir, rel))) out.push(rel); else if (depth) walk(rel, depth - 1)
+    }
+  }
+  walk('', 1); return out.sort()
+}
+/** 從上層資料夾改到子資料夾 rel 繼續時，把紀錄裡的檔案路徑改成新位置的寫法。只保留換位置後仍然有效的欄位。 */
+export function rebase(store, rel) {
+  const pre = rel.split(path.sep).join('/') + '/', cut = s => (typeof s === 'string' && s.startsWith(pre) ? s.slice(pre.length) : s)
+  const { log, pending, drafts = {}, sessionId, rewind, step, cost, work = [], final, done } = structuredClone(store)
+  if (pending?.pptx) pending.pptx = cut(pending.pptx)
+  return { log, pending, sessionId, rewind, step, cost, done, final: cut(final), work: work.map(cut), drafts: Object.fromEntries(Object.entries(drafts).map(([k, v]) => [k.replace(/^([a-z]:)([^]*)$/, (_, a, b) => a + cut(b)), v])) }
+}
+
+/** 關卡的說明是寫給終端機用的。換成應用裡的說法，AI 才不會請使用者輸入指令。 */
+export function inApp(reason, dir) {
+  const text = [dir, fs.existsSync(dir) ? fs.realpathSync(dir) : dir].reduce((t, d) => t.replaceAll(d + path.sep, '').replaceAll(d, '這份簡報'), reason)
+    .replace(/(重新)?輸入 \/approve-ghost/g, '在審稿畫面$1核准').replace(/，完整清單請執行 \/deck-kit:approval-diff/g, '').replace(/\/approve-ghost/g, '核准')
+  return /核准失效|尚未經使用者核准|審閱/.test(reason) ? `${text}\n\n請現在就呼叫 request_review（stage "ghostdeck"），note 用一兩句話說明改了哪幾頁、為什麼要改，畫面會帶使用者去核准。不要只用文字請使用者核准，也不要提到指令、終端機、雜湊或核准紀錄檔。` : text
+}
+
 export class Deck {
   /** store.approval：{ record, snapshot }，使用者在應用裡的核准。存在應用資料夾，不採信簡報資料夾裡的紀錄。 */
   constructor({ dir, pluginDir, pyDir, env, tmpDir, store = {} }) {
@@ -190,7 +221,7 @@ export class Deck {
     if (r.code !== 0 || /gate 錯誤/.test(r.err)) return { deny: 'deck-kit 關卡無法執行，為安全起見先擋下：' + r.err.trim().slice(-200) }
     if (!r.out.trim()) return {}
     const h = JSON.parse(r.out).hookSpecificOutput
-    return h?.permissionDecision === 'deny' ? { deny: h.permissionDecisionReason } : {}
+    return h?.permissionDecision === 'deny' ? { deny: inApp(h.permissionDecisionReason, this.dir) } : {}
   }
   /** 核准還沒送到 AI 就取消：回到核准前的狀態。 */
   undoApproval(previous) {

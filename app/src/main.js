@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { testConnection, buildEnv, isPlain, normalizeBase, WRAPPER } from './connection.js'
-import { Deck, run } from './deck.js'
+import { Deck, decksInside, rebase, run } from './deck.js'
 import { QA } from './qa.js'
 import { Delivery } from './delivery.js'
 import { message } from './notify.js'
@@ -128,6 +128,11 @@ function wipeSessions(dir, sid) {
 
 async function open(dir) {
   dir = fs.realpathSync(dir)
+  if (!decks.has(dir) && !readId(dir) && !begun(readJson(storeFile(dir), null))) { // 選到上層資料夾：直接開啟裡面的簡報
+    const l = decksInside(dir)
+    if (l.length > 1) throw new Error(`這個資料夾裡有 ${l.length} 份簡報，請直接選其中一份的資料夾：${l.slice(0, 6).join('、')}`)
+    if (l.length) return open(path.join(dir, l[0]))
+  }
   const prev = cur, leave = () => { if (prev && prev !== cur && !prev.engine.running) { prev.save(); decks.delete(prev.dir) } }
   if (decks.has(dir)) { cur = decks.get(dir); leave(); remember(dir); await refresh(); return }
   const { store, from } = loadStore(dir)
@@ -143,7 +148,7 @@ async function open(dir) {
   decks.set(dir, me)
   if (from) engine.log('info', `資料夾已從 ${from} 改名或搬移，已接續原本的紀錄。`)
   if (store.queued?.length) { putBack(me, store.queued); store.queued = [] } // 上次關閉時還在排隊的內容
-  store.step ??= oldStep(store)
+  if (store.step === undefined || store.moved) adopt(store, dir)
   if (store.active) { // 上次執行到一半就關閉
     engine.checkSources()
     const { back, again, touched } = store.active
@@ -159,6 +164,12 @@ async function open(dir) {
   engine.on('change', () => push(me))
   engine.on('stderr', d => process.env.DECK_APP_DEBUG && process.stderr.write(d))
   leave(); remember(dir, from); me.save(); await refresh()
+}
+const begun = s => !!s && !s.fresh && (!!s.sessionId || !!s.log?.length)
+/** 判斷目前的階段。用 VS Code 版做到一半的簡報沒有紀錄，從資料夾裡的檔案推算。 */
+function adopt(store, dir) {
+  const has = n => fs.existsSync(path.join(dir, n)), byFile = has('ghostdeck.md') ? 2 : has('storyline.md') ? 1 : 0
+  store.step = Math.max(store.step ?? oldStep(store), byFile); store.adopted ||= byFile === 2 && !store.approval
 }
 /** 舊版沒有記錄階段，從對話紀錄推算。 */
 function oldStep(store) {
@@ -189,6 +200,7 @@ async function refresh(me = cur) {
   if (!me) return
   me.gone = !fs.existsSync(me.dir)
   if (me.gone) { me.fileError = '找不到簡報資料夾'; return }
+  me.inside = decksInside(me.dir)
   try { me.files = await me.deck.state(); me.fileError = '' } catch (e) { me.fileError = e.message }
   if (delivering(me) && !me.delivery.ready()) deliver(me)
 }
@@ -223,7 +235,7 @@ function snapshot() {
     const { engine, store } = cur, { back, again, ...halt } = store.halt || {}
     s.deck = {
       ...summary(cur.dir), delivery: store.final && store.step === 5 ? { ...store.delivery, making: !!cur.making || !cur.delivery.ready() } : null, final: store.final || '', approvedAt: store.approval?.record?.approved_at || '', retry: engine.retry, gone: cur.gone, lost: cur.gone ? [] : lost(cur), halt: store.halt ? { ...halt, retry: !!again, back: back ? (back.groups?.length || back.answers || back.text || back.files || back.task ? 'content' : back.pending || 'approval' in back ? 'pending' : '') : '' } : null,
-      dir: cur.dir, name: path.basename(cur.dir), files: cur.files, versions: engine.versions.list(), qa: cur.qa.read(), fileError: cur.fileError, running: engine.running, queue: engine.queue.map(q => q.shown || ''), autoRun: engine.autoRun, alerts: store.alerts || [],
+      inside: cur.inside || [], dir: cur.dir, name: path.basename(cur.dir), files: cur.files, versions: engine.versions.list(), qa: cur.qa.read(), fileError: cur.fileError, running: engine.running, queue: engine.queue.map(q => q.shown || ''), autoRun: engine.autoRun, alerts: store.alerts || [],
       log: store.log, pending: store.pending, drafts: store.drafts || {}, cost: store.cost || 0, started: !store.fresh && (!!store.sessionId || store.log.length > 0),
       permissions: [...engine.permissions.values()].map(({ done, ...p }) => p),
     }
@@ -380,6 +392,22 @@ const handlers = {
     if (r.canceled) return null
     await open(r.filePaths[0]); return snapshot()
   },
+  /** 目前開的是上層資料夾：改到子資料夾裡的簡報繼續，對話、題目、回答與評語一起帶過去。 */
+  async deckInto(rel) {
+    const c = need(), parent = c.dir; if (c.engine.running) throw new Error('AI 還在執行，請先停止。')
+    if (!decksInside(parent).includes(str(rel, 1000))) throw new Error('找不到這份簡報的資料夾。')
+    const dir = fs.realpathSync(path.join(parent, rel)), f = storeFile(dir), old = decks.get(dir)?.store || readJson(f, null)
+    if (c.store.halt?.back) putBack(c, [c.store.halt.back], '改到子資料夾')
+    c.store.halt = null; c.save()
+    if (!begun(old)) { // 已經在那裡開始過時，直接開啟，不覆蓋
+      const store = { ...rebase(c.store, rel), approval: null, ...(begun(c.store) ? { parent } : {}), moved: path.basename(dir), dir, ...(old?.id ? { id: old.id } : {}) }
+      const qa = path.join(dir, '.deck', 'qa.json'), from = path.join(parent, '.deck', 'qa.json')
+      if (fs.existsSync(from) && !fs.existsSync(qa)) { fs.mkdirSync(path.dirname(qa), { recursive: true }); fs.copyFileSync(from, qa) }
+      moveSession(store.sessionId, dir); decks.delete(dir); writeJson(f, store)
+    }
+    await open(dir); settings.recent = settings.recent.filter(d => d !== parent); saveSettings(); decks.delete(parent)
+    return snapshot()
+  },
   async deckOpen(dir) { if (!settings.recent?.includes(dir)) throw new Error('請用「開啟資料夾」選取'); await open(dir); return snapshot() },
   /** 資料夾改名或搬移後，重新指定位置。 */
   async deckRelocate(old) {
@@ -513,7 +541,7 @@ const handlers = {
         c.engine.versions.keep('ghostdeck.md', '已核准'); if (own || !(step > 2)) c.store.step = 3 // 後面階段的再核准不退回
         if (text) { record(c, p, review, label, at); dropDraft(c, review.id) }
         const back = { approval, step, agreed: true, ...(own ? { pending: p } : {}), ...(text ? { qa: at, answers: review.answers, answersText: text } : {}) }, add = attach(c, back)
-        c.engine.send(msg + '\n使用者已在審稿畫面核准 ghost deck。請依流程進入步驟 5，先做 1 到 2 頁樣板頁；若是再核准，從原本中斷的地方繼續。' + (text ? `\n\n${text}\n\n這些回答和 ghost deck 現有內容相同，不需要修改 ghost deck。` : '') + (add ? `\n\n${add}\n${FILES_NOTE}` : ''), ['核准 ghost deck', text, add].filter(Boolean).join('\n\n'), { answers: own, back })
+        c.engine.send(msg + '\n使用者已在審稿畫面核准 ghost deck。' + (c.store.adopted && c.files.pptx.length ? '這份簡報先前已經做到一半，資料夾裡有 pptx。請從原本中斷的地方繼續，不要重做樣板頁。' : '請依流程進入步驟 5，先做 1 到 2 頁樣板頁；若是再核准，從原本中斷的地方繼續。') + (text ? `\n\n${text}\n\n這些回答和 ghost deck 現有內容相同，不需要修改 ghost deck。` : '') + (add ? `\n\n${add}\n${FILES_NOTE}` : ''), ['核准 ghost deck', text, add].filter(Boolean).join('\n\n'), { answers: own, back })
       } else {
         const at = Date.now(); if (text) record(c, p, review, label, at)
         if (review) dropDraft(c, review.id)
@@ -624,7 +652,7 @@ app.whenReady().then(async () => {
   win.on('blur', badge)
   win.on('focus', async () => {
     badge(); if (process.platform === 'win32') win.flashFrame(false)
-    const c = cur, now = () => JSON.stringify([c.files, c.gone, c.fileError]); if (!c) return
+    const c = cur, now = () => JSON.stringify([c.files, c.inside, c.gone, c.fileError]); if (!c) return
     const old = now(); await refresh(); if (cur === c && now() !== old) push()
   })
   win.loadFile(page)

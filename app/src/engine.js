@@ -19,6 +19,7 @@ const GUIDE = `
 - 需要使用者審閱時，呼叫 mcp__deck__request_review。故事線寫完用 stage "storyline"；ghost deck 通過 check_ghostdeck.py 後用 "ghostdeck"；樣板頁用 "template"；完稿用 "final"。後兩者要給 pptx 的相對路徑。審閱時要使用者確認或選擇的事，逐題放進 questions 並附建議答案，不要寫在 note 裡；note 只放說明。建議答案中有一個和目前檔案內容相同時，把它填進 current，使用者選它就能和核准一起送出。
 - 呼叫這兩個工具後，立刻結束這一輪，不要再做其他事。使用者的答案或評語會以下一則訊息送來。
 - 使用者以畫面上的「核准」按鈕核准 ghost deck，不需要輸入 /approve-ghost，也不要請使用者輸入。核准後你會收到通知。
+- 改過已核准的 ghost deck，或發現核准已失效時，直接呼叫 request_review（stage "ghostdeck"），note 說明改了哪幾頁。不要在一般回覆裡請使用者核准。對使用者說話時，不要提 /approve-ghost、/approval-diff、終端機、雜湊值、.deck 裡的檔案或腳本檔名，只說內容改了什麼、需要使用者做什麼。
 - 收到評語時，只修改被點名的頁面與物件。改完再次呼叫 request_review，並在 results 逐則回報處理結果：id 填評語前的代號（例如 C3），一則都不能漏。只有真的改了檔案才能填「已修改」；不同意或做不到的填「沒有修改」並寫原因。內容改到別頁時，page 填現在的頁碼。
 - 使用者直接改過的句子，以使用者的文字為準，不要改回來。與其他頁面不一致時，調整其他頁面或提出問題。
 - Word、Excel 與舊 pptx 素材，應用會轉成文字放在 .deck/素材文字/。請直接讀那裡的檔案，不要自行寫程式擷取。要看舊 pptx 的版面時，執行 render_deck.py，再讀它產生的縮圖。
@@ -215,7 +216,7 @@ export class Engine extends EventEmitter {
   async preTool(input) {
     const deny = r => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: r } })
     if (this.waiting && !/^mcp__deck__/.test(input.tool_name)) return deny('正在等使用者回覆，請結束這一輪。')
-    if (/^(Glob|Grep)$/.test(input.tool_name) && searchOutside(input.tool_name, input.tool_input || {}, this.deck.dir, [this.deck.pluginDir])) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: '搜尋範圍在簡報資料夾以外' } }
+    if (/^(Glob|Grep)$/.test(input.tool_name) && searchOutside(input.tool_name, input.tool_input || {}, this.deck.dir, this.readable())) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: '搜尋範圍在簡報資料夾以外' } }
     if (WRITE_TOOLS.has(input.tool_name) || /^(Bash|PowerShell|Skill)$/.test(input.tool_name)) {
       const r = await this.deck.gate({ ...input, hook_event_name: 'PreToolUse' })
       if (r.deny) { this.mark(input.tool_use_id, '關卡擋下，未執行'); return deny(r.deny) }
@@ -243,12 +244,15 @@ export class Engine extends EventEmitter {
 
   isCheck(cmd) { return isCheckScript(String(cmd || ''), this.deck.pluginDir, this.deck.dir) }
 
+  /** 簡報資料夾以外，可以直接讀取的位置。parent 是使用者原本開啟的上層資料夾，素材常放在那裡；只能讀，不能寫。 */
+  readable() { return [this.deck.pluginDir, this.store.parent].filter(Boolean) }
+
   async canUse(name, input, { signal, toolUseID }) {
     const allow = { behavior: 'allow', updatedInput: input }
     if (name.startsWith('mcp__deck__')) return allow
     const p = input.file_path || input.notebook_path || input.path
-    const far = /^(Glob|Grep)$/.test(name) ? searchOutside(name, input, this.deck.dir, [this.deck.pluginDir]) : ''
-    if (READ_TOOLS.has(name) && !far && (!p || within(path.resolve(this.deck.dir, p), this.deck.dir) || within(p, this.deck.pluginDir))) return allow
+    const far = /^(Glob|Grep)$/.test(name) ? searchOutside(name, input, this.deck.dir, this.readable()) : ''
+    if (READ_TOOLS.has(name) && !far && (!p || [this.deck.dir, ...this.readable()].some(r => within(path.resolve(this.deck.dir, p), r)))) return allow
     if (name === 'Read' && p && isRenderOutput(path.resolve(this.deck.dir, p))) return allow
     const source = WRITE_TOOLS.has(name) && p && this.sources.has(path.relative(real(this.deck.dir), real(path.resolve(this.deck.dir, p))))
     if (!source && WRITE_TOOLS.has(name) && p && within(path.resolve(this.deck.dir, p), this.deck.dir)
@@ -391,6 +395,8 @@ export class Engine extends EventEmitter {
     if (this.store.pending) content = addText(content, `（畫面上的「${this.store.pending.title || '審閱'}」還在等使用者處理，這則訊息不是它的回答。內容不需要更動時，不必重新提問或送審。）`)
     try { this.scratch() } catch (e) { this.log('error', '無法準備臨時資料夾：' + e.message) }
     this.redirected.clear()
+    if (this.store.moved) { content = addText(content, `（簡報資料夾已改為「${this.store.moved}」本身，目前工作目錄就是它，檔案路徑不要再加「${this.store.moved}/」。${this.store.parent ? `上一層「${this.store.parent}」的素材可以用 Read、Glob、Grep 讀取，不要寫入。` : ''}）`); this.store.moved = '' }
+    if ((this.store.approval || this.store.adopted) && !this.deck.approved() && this.store.pending?.stage !== 'ghostdeck') content = addText(content, '（ghost deck 目前沒有有效的核准，核准已失效或不是在這個應用按下的，pptx 目前不能修改。要動 pptx 之前，請先呼叫 request_review，stage 用 "ghostdeck"，請使用者重新核准。）')
     this.base = null; this.commands.clear(); this.asking.clear(); this.readonly.clear(); this.background = false
     try { this.edits.begin(); this.scan() } catch (e) { this.log('error', '無法留意 pptx 的變動：' + e.message) }
     const eye = setInterval(() => this.scan(), 250)

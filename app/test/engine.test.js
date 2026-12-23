@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { Delivery } from '../src/delivery.js'
 import { mock } from './mock-api.js'
-import { Deck } from '../src/deck.js'
+import { Deck, decksInside, rebase } from '../src/deck.js'
 import { Engine, answersMessage, commentsMessage, isCheckScript, isRenderOutput, noteQuestions, reviewReply, roundLabel, searchOutside } from '../src/engine.js'
 import { reaches, scriptsIn } from '../src/command.js'
 import { Sources } from '../src/sources.js'
@@ -62,7 +62,12 @@ test('未核准會擋下 pptx；核准後放行；改了 ghost deck 核准失效
   const v = await deck.pptx('a.pptx')
   assert.equal(v.slides[0].shapes[0].text, '標題'); assert.equal(v.slides[0].shapes[0].box.length, 4)
   fs.appendFileSync(path.join(dir, 'ghostdeck.md'), '- 備註：改\n')
-  assert.equal((await deck.state()).approval, 'stale')
+  const s = await deck.state(); assert.equal(s.approval, 'stale'); assert.deepEqual(s.changed, [1]); assert.match(s.changes, /P1 備註/)
+  // 核准失效時，AI 收到的說明是應用裡的做法，不是終端機指令
+  const { deny } = await deck.gate({ tool_name: 'Bash', tool_input: { command: MAKE }, cwd: dir, hook_event_name: 'PreToolUse' })
+  assert.match(deny, /核准失效/); assert.match(deny, /P1 備註/); assert.match(deny, /request_review/); assert.doesNotMatch(deny, /approve-ghost|approval-diff/); assert.equal(deny.includes(dir), false, deny)
+  engine.store.pending = null; await engine.send('改稿'); const last = JSON.stringify(api.reqs.at(-1).body.messages); assert.ok(last.includes('ghost deck 目前沒有有效的核准'))
+  fs.rmSync(path.join(dir, '.deck', 'approved-snapshot.md')); const n = await deck.state(); assert.deepEqual(n.changed, []); assert.match(n.changes, /請整份看過/)
 })
 
 test('AI 不能自己核准，也不能沒問過就執行指令或寫到資料夾外', { timeout: 120000 }, async t => {
@@ -278,6 +283,22 @@ test('AI 用到系統暫存位置時請它改放 .deck-tmp，不詢問使用者�
   let asked = 0; engine.on('change', () => { if (engine.permissions.size) { asked++; for (const p of engine.permissions.values()) queueMicrotask(() => p.done(false)) } })
   await engine.send('跑')
   assert.equal(asked, 0); assert.equal(fs.readFileSync(path.join(box, 'out.txt'), 'utf8').trim(), 'OK-1'); assert.deepEqual(fs.readdirSync(box).sort(), ['a.py', 'new.py', 'out.txt'])
+})
+
+test('簡報在子資料夾裡時找得到，改到那裡後紀錄裡的路徑仍然正確', async t => {
+  const { dir, engine } = await setup(t, []), put = (n, s = 'x') => { fs.mkdirSync(path.dirname(path.join(dir, n)), { recursive: true }); fs.writeFileSync(path.join(dir, n), s) }
+  put('a.pptx'); put('素材/說明.md'); put('.hide/brief.md'); put('舊版/brief.md'); assert.deepEqual(decksInside(dir), [])
+  put('deck_a/ghostdeck.md'); put('work/deck_b/brief.md'); assert.deepEqual(decksInside(dir), ['deck_a', path.join('work', 'deck_b')])
+  const s = { log: [{ kind: 'user', text: '好' }], sessionId: 's', approval: { record: {} }, sources: { 'a.md': 1 }, work: ['deck_a/a.pptx', 'b.pptx'], final: 'deck_a/a.pptx', pending: { id: 'q', type: 'review', pptx: 'deck_a/a.pptx' }, drafts: { 'c:deck_a/a.pptx': [1], 'c:ghostdeck': [2], q: { x: { t: 'deck_a/ 不變' } } } }
+  const r = rebase(s, 'deck_a')
+  assert.deepEqual([r.work, r.final, r.pending.pptx, r.approval, r.sources], [['a.pptx', 'b.pptx'], 'a.pptx', 'a.pptx', undefined, undefined])
+  assert.deepEqual(r.drafts, { 'c:a.pptx': [1], 'c:ghostdeck': [2], q: { x: { t: 'deck_a/ 不變' } } }); assert.equal(s.pending.pptx, 'deck_a/a.pptx')
+  // 原本開啟的上層資料夾：可以讀，不能直接寫
+  const up = fs.mkdtempSync(path.join(os.homedir(), '.deck-up-')); t.after(() => fs.rmSync(up, { recursive: true, force: true })); fs.writeFileSync(path.join(up, 'm.md'), 'x')
+  const asked = async (n, i) => { const x = engine.canUse(n, i, {}), p = [...engine.permissions.values()][0]; p?.done(false); await x; return !!p }
+  assert.equal(await asked('Read', { file_path: path.join(up, 'm.md') }), true); engine.store.parent = up
+  assert.equal(await asked('Read', { file_path: path.join(up, 'm.md') }), false); assert.equal(await asked('Glob', { pattern: '*', path: up }), false)
+  assert.equal(await asked('Write', { file_path: path.join(up, 'n.md'), content: 'x' }), true); assert.equal(await asked('Read', { file_path: '/etc/hosts' }), true)
 })
 
 test('使用者自己放入或修改的 pptx 不會被移走；指令執行期間改寫原有檔案只提醒', { timeout: 90000 }, async t => {

@@ -90,6 +90,18 @@ $('main').addEventListener('focusin', e => { const q = !down && e.target.closest
 $('main').addEventListener('focusout', () => setTimeout(catchUp))
 const paintKey = () => { const d = S.deck; return JSON.stringify([d.files, d.versions, d.lost, d.fileError, d.pending?.id, d.running, d.status, d.final]) }
 
+/** ghost deck 需要（重新）核准，AI 才能動 pptx。正在看 ghost deck 時，面板已經有說明與按鈕，不重複提醒。 */
+function needGhost() {
+  const d = S.deck, f = d?.files; if (!f?.pages?.length || !d.started || d.running || d.gone || f.approval === 'valid' || (view === 'review' && R.target === 'ghostdeck' && !viewing())) return ''
+  const old = f.approval === 'stale' || f.foreign, first = d.pending?.stage === 'ghostdeck' && f.approval !== 'stale'
+  if (first || (!old && d.step < 3 && !(d.step === 2 && !d.pending && f.pptx.length))) return '' // 還沒走到核准這一步，或正在請使用者審閱
+  return `<div><span>${old ? `${f.approval === 'stale' || f.changed.length ? 'Ghost deck 在上次核准後有變更，要重新核准' : '這份 Ghost deck 不是在這個應用核准的，要在這裡核准一次'}，AI 才能繼續修改 pptx。${f.changed.length ? `有變更的頁面：${f.changed.slice(0, 8).map(n => 'P' + n).join('、')}${f.changed.length > 8 ? ` 等 ${f.changed.length} 頁` : ''}。` : ''}` : 'Ghost deck 還沒有核准。核准後，AI 才能製作或修改 pptx。'}</span><button class="go" data-halt="ghost">${old ? '查看並重新核准' : '查看並核准'}</button></div>`
+}
+/** 開到上層資料夾，簡報其實在子資料夾裡。 */
+function inside() {
+  const l = S.deck?.running || S.deck?.gone ? [] : S.deck?.inside || []; if (!l.length) return ''
+  return `<div><span>簡報的 brief 與 ghost deck 在子資料夾「${l.slice(0, 3).map(esc).join('」、「')}」裡，要改到那裡才能審閱與核准。目前的對話、題目與回答會一起帶過去。</span>${l.slice(0, 3).map(x => `<button class="go" data-into="${esc(x)}">${l.length > 1 ? `改到「${esc(x)}」` : '改到子資料夾繼續'}</button>`).join('')}</div>`
+}
 function drawNotice() {
   const p = S.deck?.pending, on = p && R.wait === p.id
   $('notice').innerHTML = on ? `<span>AI 已完成這一輪，${p.type === 'questions' ? `有 ${p.questions.length} 題等你回答` : '等你審閱新的內容'}。${filled(R.draft) || typing() ? '你正在寫的內容會保留。' : ''}</span><button class="go">查看</button>` : ''
@@ -101,6 +113,7 @@ function drawNotice() {
     + (d?.gone ? h1('找不到這份簡報的資料夾，可能已改名、搬移或刪除。重新指定位置後，對話、評語與進度都會接續。', '<button class="go" data-halt="relocate">重新指定位置</button>') : '')
     + (d?.retry ? h1(`連線異常：${esc(d.retry.why)}正在自動重試（第 ${d.retry.attempt} 次，最多 ${d.retry.max} 次）。`, '') : '')
     + (h && !d.running ? h1(`<strong>${esc(h.title)}</strong>${h.retry ? ' 剛才送出的內容，AI 還沒有處理。' : ''}`, hb('retry', h.retry ? '重試' : '繼續', true) + (h.action === 'settings' ? hb('settings', '前往設定') : '') + (h.back === 'content' ? hb('back', '放回，先不送') : h.back === 'pending' ? hb('back', '回到剛才的審閱') : '') + (view === 'chat' ? '' : hb('chat', '查看對話')) + (h.back ? '' : hb('ok', '關閉提醒'))) : '')
+    + inside() + needGhost()
     + (d?.alerts || []).map(a => a.kind === 'source' ? src(a) : a.kind === 'overwritten' ? over(a) : `<div><span>${{ moved: `ghost deck 還沒核准，AI 的指令就產生了「${esc(a.name)}」，已先移走。如果是你自己放的，請放回。`, changed: `ghost deck 還沒核准，「${esc(a.name)}」在 AI 執行指令時被改寫。檔案沒有移動，請確認是不是你改的。`, unsure: `ghost deck 還沒核准，資料夾裡出現了「${esc(a.name)}」。檔案沒有移動，請確認是不是你放的。` }[a.kind]}</span>${a.kind === 'moved' ? b(a, 'back', '放回資料夾') : a.kind === 'changed' && a.n ? b(a, 'restore', '還原成執行前') : ''}${b(a, 'open', '開啟位置')}${b(a, 'ok', a.kind === 'moved' ? '不需要，關閉提醒' : '保留現狀')}</div>`).join('')
 }
 /** 流程的五個步驟。說明寫給第一次使用的人看。 */
@@ -115,6 +128,8 @@ $('alerts').onclick = async e => {
   const d = e.target.dataset
   if (d.other) return openDeck(d.other)
   if (['settings', 'chat', 'home'].includes(d.halt)) return go(d.halt)
+  if (d.into) { e.target.disabled = true; if (await update('deckInto', d.into)) go('review'); else drawNotice(); return }
+  if (d.halt === 'ghost') { const { pages: l, changed } = S.deck.files, i = l.findIndex(p => p.page === changed[0]); move({ target: 'ghostdeck', ...(i >= 0 ? { page: i } : {}) }); return go('review') }
   if (d.halt === 'relocate') return relocate(S.deck.dir)
   if (d.halt) { e.target.disabled = true; if (!await update('halt', d.halt)) drawNotice(); return }
   if (d.cmp) { move({ target: d.cmp }); R.cmp = +d.n; return go('review') }
@@ -466,7 +481,7 @@ function panel(wide) {
 function drawReview() {
   const ps = $('pscroll')?.scrollTop || 0, ms = $('main').scrollTop, old = document.querySelector('.pages'), key = old?.dataset.target, same = !!old && (key === shown() || (key === 'cmp' && !!R.cmp))
   const at = same && { top: old.scrollTop, left: old.scrollLeft, main: $('main').scrollTop, focus: old.contains(document.activeElement) }
-  sync(); if ($('note')) R.shut = !$('note').open
+  sync(); drawNotice(); if ($('note')) R.shut = !$('note').open
   painted = paintKey(); paintReview()
   if ($('pscroll') && !R.draft) $('pscroll').scrollTop = ps
   $('main').scrollTop = ms
@@ -774,10 +789,10 @@ function drawList() {
   const brief = x => (x ? `<span class="dim">${esc(md.plain(x.text.split('\n').find(t => t.trim() && !/^\s*\|/.test(t)) || '').slice(0, 120))}</span>` : ''), reply = !run && !p && !S.deck.halt && since.findLast(x => x.kind === 'ai')
   const busyBox = run ? `<div class="busy" role="status"><span class="dot"></span><strong>AI 正在處理</strong>${brief(since.findLast(x => ['tool', 'ai'].includes(x.kind)))}<button class="link" data-a="tochat">查看對話</button></div>`
     : reply ? `<div class="busy said"><strong>AI 已回覆</strong>${brief(reply)}<button class="link" data-a="tochat">查看對話</button></div>` : ''
-  const stale = (isDeck() || own) && !ghost && ['template', 'final'].includes(p?.stage) && S.deck.files.approval !== 'valid' ? `<div class="warn"><strong>${S.deck.files.approval === 'stale' ? 'ghost deck 核准後有變更，核准已失效。' : 'ghost deck 還沒有核准。'}</strong><p>這份 pptx 和目前的 ghost deck 可能不一致。建議先看過 ghost deck 並重新核准。</p><button data-a="toghost">前往 ghost deck</button></div>` : ''
   if ($('todo')) R.todoOpen = $('todo').open
+  if ($('diff')) R.diffOpen = $('diff').open
   // 由上而下：提醒、原因、次要按鈕、主要按鈕。主要按鈕固定在最下面，下方不放東西
-  $('done').innerHTML = `${run ? '' : todoBox + stale}${ghost && S.deck.files.approval === 'stale' ? `<div><p class="err">核准後內容有變更，需要重新核准。</p><p class="pre dim">${esc(S.deck.files.changes)}</p></div>` : ''}${ghost && !ok && S.deck.files.foreign ? '<p class="err">資料夾裡有一份核准紀錄，但不是你在這個應用按下的，不採用。請看過後核准。</p>' : ''}${rest.length ? `<p class="dim">其他文件還有評語沒送出：${names}${sendable && !(isAsk && miss) ? ' <button class="link" data-a="submitAll">全部一起送出</button>' : ''}</p>` : ''}${isAsk ? '<p class="dim">未回答的題目會標為「待補」。</p>' : ''}${busyBox}${whyLine}${can || !any ? submitBtn + approveBtn : approveBtn + submitBtn}`
+  $('done').innerHTML = `${run ? '' : todoBox}${ghost && !ok && (S.deck.files.approval === 'stale' || S.deck.files.changes) ? `<div><p class="err">上次核准後內容有變更，需要重新核准。</p>${S.deck.files.changed.length ? `<p>有變更的頁面：${S.deck.files.changed.map(n => `<button class="link" data-spot="${n}" data-file="ghostdeck">P${n}</button>`).join('、')}</p>` : ''}${S.deck.files.changes ? `<details id="diff" ${R.diffOpen ? 'open' : ''}><summary>查看改了什麼</summary><p class="pre dim">${esc(S.deck.files.changes)}</p></details>` : ''}</div>` : ''}${ghost && !ok && S.deck.files.foreign && S.deck.files.approval !== 'stale' && !S.deck.files.changes ? '<p class="err">資料夾裡有一份核准紀錄，但不是你在這個應用按下的，不採用。請看過後核准。</p>' : ''}${rest.length ? `<p class="dim">其他文件還有評語沒送出：${names}${sendable && !(isAsk && miss) ? ' <button class="link" data-a="submitAll">全部一起送出</button>' : ''}</p>` : ''}${isAsk ? '<p class="dim">未回答的題目會標為「待補」。</p>' : ''}${busyBox}${whyLine}${can || !any ? submitBtn + approveBtn : approveBtn + submitBtn}`
 }
 function begin(d) { if (viewing()) { say('這是舊版，只能查看。要寫評語請回到目前版本。'); return } 
   leave()
@@ -972,7 +987,6 @@ const actions = {
   remake: () => update('remake'),
   keepmade: () => update('remake', 'keep'),
   tostart: () => go('chat'),
-  toghost() { move({ target: 'ghostdeck' }); drawReview() },
   async keep() {
     sync(); const d = R.draft; if (!filled(d)) { say('請選一個選項，或寫下評語'); return }
     await R.shot; const { k, edit, from, ...c } = { ...d, text: d.text.trim() }, l = cs()

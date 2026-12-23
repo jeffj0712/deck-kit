@@ -6,6 +6,7 @@ stdin 是應用保存的核准紀錄（JSON，沒有就是 null）。資料夾�
 import hashlib
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, sys.argv[1])
@@ -54,7 +55,23 @@ if len(sys.argv) > 3:  # 只解析指定的 ghost deck（查看舊版）
 ghost = read("ghostdeck.md")
 pages = parse_pages(ghost or "")
 
-approval, changes = "none", ""
+def since_approval():
+    """上次核准後改了哪裡：(說明文字, 有變更的頁碼)。只是輔助說明，比不出來時回傳空白。"""
+    try:
+        import approval_diff
+
+        res = approval_diff.compare(deck)
+        if res["status"] == "no_snapshot":
+            return "先前核准時沒有留下當時的內容，列不出改了哪裡，請整份看過。", []
+        text = approval_diff.render(res, limit=20).replace("，完整清單請執行 /deck-kit:approval-diff", "")
+        hits = [re.match(r"(?:新增 )?P(\d+)[「 ]", x) or re.match(r"頁序：.* 移到 P(\d+)$", x) for x in res["major"] + res["minor"]]
+        return text, sorted({int(m.group(1)) for m in hits if m})
+    except Exception as e:
+        sys.stderr.write("無法比對核准差異：{}\n".format(e))
+        return "", []
+
+
+approval, changes, changed = "none", "", []
 rec = json.loads(sys.stdin.buffer.read().decode("utf-8") or "null")
 found = gate.load_approval(deck)
 foreign = bool(found and found.get("target") and found.get("sha256") != (rec or {}).get("sha256"))
@@ -65,7 +82,10 @@ if rec and rec.get("target"):
         ok = False
     approval = "valid" if ok else "stale"
     if not ok:
-        changes = (gate.approval_changes(deck) or {}).get("text", "")
+        changes, changed = since_approval()
+
+if foreign and approval != "stale":  # 先前在別處核准過：不採用，但列出之後改了哪裡，方便使用者重看
+    changes, changed = since_approval()
 
 files = []
 for root, dirs, names in os.walk(deck):
@@ -81,5 +101,5 @@ files.sort(key=lambda x: -x["mtime"])
 out = {"brief": read("brief.md"), "storyline": read("storyline.md"), "hasGhost": ghost is not None, "pages": pages,
        "hash": {k: digest(k + ".md") for k in ("brief", "storyline", "ghostdeck")},
        "times": {k: os.path.getmtime(os.path.join(deck, k + ".md")) for k in ("brief", "storyline", "ghostdeck") if os.path.isfile(os.path.join(deck, k + ".md"))},
-       "approval": approval, "foreign": foreign, "changes": changes, "todo": ghostdeck.todo_count(ghost or ""), "pptx": files}
+       "approval": approval, "foreign": foreign, "changes": changes, "changed": changed, "todo": ghostdeck.todo_count(ghost or ""), "pptx": files}
 sys.stdout.buffer.write(json.dumps(out, ensure_ascii=False).encode("utf-8"))
